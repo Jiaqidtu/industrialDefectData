@@ -1,0 +1,796 @@
+\documentclass[12pt,a4paper]{article}
+
+\usepackage{graphicx}      % 插入图片
+\usepackage{geometry}      % 设置页边距
+\usepackage{setspace}      % 设置行距
+\usepackage{booktabs}      % \toprule \midrule \bottomrule（原文用了但没载入）
+\usepackage{amsmath}       % equation / align
+\usepackage{amssymb}
+\usepackage{multirow}
+\usepackage{cite}          % 压缩连续引用 [1]-[4]
+\usepackage{url}
+
+\geometry{a4paper, margin=1in}
+\onehalfspacing
+
+\title{Surface Defect Detection of Steel}
+\author{Jiaqi}
+\date{September 2026}
+
+\begin{document}
+\maketitle        
+\section{Abstract}
+\hspace*{2em}Steel surface inspection demands detectors that are simultaneously accurate, deployable on a production line, and trainable from the limited annotation that industrial settings can supply. Existing work on this task is reported almost exclusively as architectural improvement measured on a validation split that is also used for model selection. We first show that this protocol is unreliable: on an independent test partition, the same weights lose up to $0.070$ mAP$_{50}$, and the loss is model-dependent, so validation-only evaluation reorders methods rather than merely inflating them. Under a three-way split with pre-registered effect thresholds, we then find that the architectural axis on this benchmark is largely exhausted: sixteen purpose-built modules, a thirteen-configuration sweep at full resolution, and six diagnostic probes all return null results, and the ranking information extractable from the image saturates at AUC $0.904$ for the most diffuse defect class. What is not exhausted is supervision. A frozen SAM~2 hierarchical encoder, adapted by $0.104$\,M stage-wise parameters, is worth approximately $3.2\times$ the annotation budget of a from-scratch detector, and this advantage is transferable: distilling it into a $3.59$\,M student recovers $77\%$ of the teacher--student gap under $126$ labels ($+0.1191$ test mAP$_{50}$, $t{=}7.74$, $n{=}10$) and closes it to a statistically insignificant $0.012$ under full supervision, producing a detector that reaches $0.7473$ test mAP$_{50}$ at $8.0\times$ fewer parameters, $5.6\times$ fewer FLOPs and $1.29$--$5.7\times$ its throughput depending on batch size. Against four reference detectors trained and benchmarked under the identical protocol, it exceeds RT-DETR-l by $+0.0828$ while using $8.9\times$ fewer parameters and running $3.4\times$ faster, and YOLOv8s by $+0.0515$ at $3.1\times$ fewer parameters, though it is $1.5\times$ slower than the YOLO references---a trade-off we state rather than elide. The result replicates on GC10-DET through a single generalist teacher covering both datasets. We also report, in full, two predictions we registered in advance and our own measurements falsified, together with the reasoning error that produced them.
+
+\section{Introduction}
+\hspace*{2em}As a fundamental raw material for modern industrial infrastructure and the manufacture of high-end equipment, steel plays a pivotal role in numerous industrial applications.Its surface quality directly determines the mechanical properties, corrosion resistance, and service life of the final product.During hot rolling and cold rolling processes, various types of surface defects, including crazing, inclusions, patches, pits, rolled-in scale, and scratches, can inevitably arise due to factors such as equipment wear, impurities in the raw materials, and fluctuations in rolling temperature.These defects not only impair the appearance of steel products but may also initiate structural fatigue failure, leading to substantial economic losses and even serious safety accidents\cite{ref1}. Therefore, the rapid and accurate identification and localization of surface defects in steel are essential for ensuring product quality and production safety.
+
+Historically, surface quality detection of steel has relied predominantly on manual visual examination. This conventional approach is characterized by low efficiency and high subjectivity, and is highly vulnerable to inspector fatigue and experiential variability, which frequently leads to missed detections and false alarms and fails to meet the stringent demands of high-speed production lines regarding detection speed and consistency. Therefore, early studies investigated traditional computer vision methods for automated detection, incorporating grayscale statistics, texture analysis (e.g., Local Binary Patterns, LBP), and threshold segmentation\cite{ref2}. Subsequently, machine learning algorithms (e.g., Support Vector Machines and Random Forests) were employed to classify these handcrafted features.” Nevertheless, these approaches are inherently constrained by their heavy reliance on manually engineered features and limited generalization capabilities. When confronted with steel defect patterns characterized by illumination variations, complex backgrounds, subtle inter-class differences (e.g., the morphological similarity between cracks and oxide scale inclusions), and substantial intra-class variability, their detection accuracy and robustness fall short of the standards required for industrial deployment\cite{ref1}\cite{ref3}.
+
+In recent years, deep learning, spearheaded by Convolutional Neural Networks (CNNs),has propelled object detection into the end-to-end era. Two-stage detectors, exemplified by Faster R-CNN\cite{ref4}, and one-stage detectors, such as the YOLO series\cite{ref5}, SSD\cite{ref6}, and RetinaNet\cite{ref7}, have been successively applied to steel surface defect detection, consistently pushing the boundaries of accuracy on the NEU-DET dataset\cite{ref2}—a benchmark open-sourced by Northeastern University. Recent literature indicates that research efforts targeting NEU-DET have diverged into two parallel technical trajectories: (i) accuracy-oriented, two-stage multi-module collaborative schemes that enhance feature representation through mechanisms such as spatial attention, atrous convolution, and multi-branch feature interaction (e.g., AMFNet\cite{ref8}); (ii) efficiency-oriented, lightweight one-stage YOLO variants that leverage adaptive feature fusion, dynamic cross-scale integration, and streamlined backbone architectures to reduce model footprint and accelerate inference while maintaining high precision (e.g., Dynamic-YOLO\cite{ref1}, DFFNet\cite{ref9}). Notably, emerging studies have begun to scrutinize the statistical reliability of experimental findings in this domain, demonstrating that some reported performance gains lack statistical significance under rigorous testing, and consequently, they advocate for more robust evaluation paradigms, such as cross-validation and analysis of variance\cite{ref10}.
+
+% \section{Related Work}
+
+% \subsection{CNN-Based Object Detection: From Two-Stage Pipelines to End-to-End Paradigms}
+% \hspace*{2em}The success of AlexNet established convolutional neural networks (CNNs) as the dominant representation-learning paradigm in computer vision, a position further consolidated by residual architectures such as ResNet , which enabled substantially deeper and more discriminative backbones. Building upon these feature extractors, object detection has evolved along two principal paradigms. Two-stage detectors, initiated by R-CNN and culminating in Faster R-CNN , decompose the task into region-proposal generation followed by refined classification and box regression; this decomposition yields high localization fidelity but incurs considerable computational redundancy. One-stage detectors—including YOLO, SSD, and RetinaNet—instead formulate detection as dense regression over a uniform grid, achieving favorable accuracy–latency trade-offs, with the focal loss in RetinaNet largely closing the accuracy gap to two-stage counterparts. Complementing both paradigms, Feature Pyramid Networks (FPN) established the now-standard hierarchical multi-scale representation, propagating semantics across strides to accommodate objects of widely varying sizes. More recently, DETR reformulated detection as set-based prediction with transformer decoders, and its real-time descendant RT-DETR demonstrated that carefully engineered hybrid designs can rival YOLO-series models in both accuracy and speed. Nevertheless, industrial inspection is typified by millisecond-level cycle times, embedded deployment, and scarce annotated data—regime conditions under which one-stage CNN detectors remain the prevailing choice. This observation motivates our adoption of a YOLOv8-style architecture as the foundation of the proposed framework, rather than two-stage or purely transformer-based alternatives.
+
+% \subsection{The YOLO Family, Its Successors, and Their Insufficiency for Steel Defects}
+% \hspace*{2em}Across successive generations, the YOLO family has progressed from grid-based regression to anchor-free, decoupled-head designs.  YOLOv8 represents a mature synthesis of these advances, combining a CSPDarknet backbone with C2f blocks, a PAN-FPN neck, an anchor-free decoupled detection head, and Distribution Focal Loss trained under a task-aligned assignment strategy.  Owing to this balance of accuracy, efficiency, and engineering maturity, YOLOv8 has become the de-facto baseline in industrial defect detection.  However, its design priors are inherited from natural-image statistics that conflict systematically with the characteristics of steel-strip imagery, as evidenced by several observations in the literature.
+
+% First, standard augmentation priors do not transfer to industrial surfaces.  Mosaic augmentation concatenates four images to enrich contextual diversity for natural scenes, yet empirical investigations in industrial settings have repeatedly observed that such concatenation can degrade detection accuracy when defects occupy a substantial fraction of low-resolution images,  as the compressed instances lose the fine texture signatures essential for discrimination—a sensitivity consistent with the marked dependence of reported results on pipeline choices documented in recent benchmarking.  Symmetrically, vertical flips and 90° rotations, which are typically harmful for natural scenes bound by gravitational priors, have proven beneficial for orientation-agnostic industrial surfaces, where defect appearance is invariant to such transforms.
+
+% Second, the multi-scale head allocation of stock YOLOv8 presumes natural-image object statistics that emphasize high-resolution pyramid levels for small objects.  In benchmarks such as NEU-DET and GC10-DET, defects frequently span the majority of the image extent, so macro-scale objects dominate several classes;  such patterns are effectively captured only by the expansive receptive fields of deep, large-stride feature maps, whereas the default capacity distribution toward high-resolution levels is partially misaligned with the actual defect statistics.
+
+% Third, the inter-class confusability that characterizes steel imagery—for instance, crazing vs. rolled-in scale, or inclusions vs. scratches—is encoded predominantly in fine-grained high-frequency texture.  Conventional spatial convolutions lack an explicit decomposition of such cues, although frequency-aware formulations of attention have proven effective in general vision tasks, suggesting an untapped representation direction for defect-specific architectures.
+
+% Fourth, recent benchmarking efforts demonstrate that some reported improvements of YOLO variants lack statistical significance under rigorous testing, urging more robust evaluation paradigms as a prerequisite for meaningful architectural comparisons.
+
+% A further question concerns whether the most recent release in the family, YOLO26, should be adopted as the baseline instead.  YOLO26 introduces native end-to-end, NMS-free inference, removes the distribution-focal-loss branch, and adopts a revised optimization recipe, targeting edge-first deployment.  While these advances are significant for general-purpose detection, three considerations argue against anchoring a defect-detection study on it at present.  First, its NMS-free end-to-end prediction and DFL removal fundamentally alter label assignment and localization geometry, so gains attributable to domain-specific designs would be confounded with those of the new detection head, complicating attribution.  Second, YOLO26 was released only recently and has yet to accumulate peer-reviewed, independent results on NEU-DET or GC10-DET;  the existing steel-defect literature—including AMFNet, Dynamic-YOLO, DFFNet, and the statistically rigorous benchmark—reports on YOLOv8 and earlier variants, so a YOLOv8-based formulation preserves direct comparability and reproducibility.  Third, YOLO26’s refinements are oriented toward generic natural-image detection and do not explicitly address the domain-specific priors identified above—augmentation, scale, and texture—indicating that the limitations of stock detectors persist irrespective of version.  These considerations collectively motivate a YOLOv8-based foundation in this work.
+
+% \subsection{Vision Foundation Models: From SAM to SAM 2}
+% \hspace*{2em}The Segment Anything Model (SAM) introduced the promptable segmentation paradigm and, trained on the SA-1B corpus of 11M images and 1.1B masks, exhibits remarkable zero-shot transferability.  Its successor, SAM 2, unifies image and video segmentation via a streaming memory architecture with a per-session memory module, trained on the SA-V dataset;  it surpasses SAM on image segmentation while enabling object tracking through occlusions at interactive rates.  In industrial domains, SAM-family models have been exploited for weld-defect interpretation, and SAM 2’s video track mode has recently proven particularly effective for few-shot defect segmentation [23].  Nevertheless, three intrinsic properties preclude their direct deployment as primary detectors on production lines: (a) outputs are class-agnostic masks devoid of semantic categories, whereas inspection mandates defect-type identification;  (b) reliable performance hinges on prompt engineering or auxiliary prompting models;  and (c) the heavy encoders are difficult to reconcile with real-time embedded inference, while a pronounced domain gap persists between natural imagery and metallic textures.  Consequently, the most productive role of SAM 2 within defect-detection pipelines is that of a dense-prior provider—for instance, annotation refinement or mask-guided supervision—rather than a stand-alone detector, which is consistent with the design adopted in this work.
+\section{Related Work}
+
+\subsection{Industrial Surface Defect Detection}
+
+\hspace*{2em}Object detection has evolved from proposal-based two-stage architectures to dense one-stage detectors, and more recently, set-based transformer formulations. Two-stage methods such as R-CNN and Faster R-CNN first generate candidate regions and subsequently perform classification and bounding-box refinement, providing strong localization accuracy at the cost of additional computational stages. One-stage detectors, including SSD, RetinaNet, and the YOLO series, instead formulate detection as dense prediction and have become particularly attractive for industrial inspection because of their favorable accuracy--efficiency trade-off. Transformer-based detectors such as DETR~\cite{DETR} and RT-DETR~\cite{RT-DETR} subsequently introduced set-based prediction and end-to-end detection, providing an alternative to conventional proposal and non-maximum-suppression pipelines, and are frequently cited as the strongest available reference in recent surface-inspection studies. We show in Sec.~\ref{sec:results}, however, that under a held-out test partition RT-DETR-l does not retain this advantage on steel imagery: at $32.0$\,M parameters and $105.4$ GFLOPs it is outperformed by a $3.59$\,M convolutional detector, which suggests that the limiting factor on these benchmarks is not detector capacity.
+
+\hspace*{2em}Industrial surface inspection, however, differs substantially from natural-image object detection. Defects are often characterized by weak semantic boundaries, highly repetitive textures, extreme scale variation, and low inter-class separability. Moreover, production-line applications impose stringent requirements on inference latency, computational cost, and deployment stability, while industrial datasets are frequently considerably smaller than large-scale natural-image benchmarks. These characteristics have motivated extensive adaptations of general-purpose detectors to steel-surface inspection.
+
+\hspace*{2em}NEU-DET~\cite{ref2} and GC10-DET~\cite{GC10-DET} have become representative datasets for evaluating detection methods on steel-surface defects. Existing studies have explored modified YOLO architectures, attention mechanisms, feature-pyramid designs, dynamic convolution, and lightweight backbones to improve performance on these datasets~\cite{ref1,ref8,ref9}. These methods demonstrate that domain-specific feature extraction and multi-scale representation are important for industrial defect detection. 
+% Nevertheless, most approaches remain centered on improving feature discriminability and bounding-box regression, while treating the confidence score produced by the detector as a sufficiently reliable measure of detection quality. 
+% This assumption becomes problematic for defect categories whose appearance is spatially diffuse or whose instance boundaries are weakly defined.
+
+\subsection{YOLO-Based Detection and Domain-Specific Representation}
+
+\hspace*{2em}The YOLO family has progressively incorporated improvements in feature extraction, multi-scale fusion, label assignment, and localization quality. YOLOv8~\cite{yolov8}, for example, employs a CSP-based backbone, a feature-pyramid neck, an anchor-free decoupled detection head, and Distribution Focal Loss (DFL)~\cite{DFL} for bounding-box regression. These components provide a strong balance between detection accuracy and computational efficiency and have consequently made YOLO-style architectures widely used as baselines in industrial defect detection.
+
+\hspace*{2em}Nevertheless, the representation assumptions of general-purpose object detectors are not necessarily optimal for metallic surface imagery. Unlike natural-image objects, whose semantic identity is often determined by global shape and object-level context, surface defects may be distinguished primarily by subtle local structures. For example, scratches and inclusions can exhibit similar global appearance while differing in fine texture, whereas crazing is frequently manifested as a spatially distributed network of thin cracks rather than as a compact object with a sharply defined boundary. Consequently, effective defect detection requires the integration of both local high-frequency structures and broader spatial context.
+
+\hspace*{2em}Multi-scale feature representations have therefore become a common component of industrial defect detectors. Feature Pyramid Networks (FPN)~\cite{fpn} and their variants propagate semantic information across multiple spatial resolutions, while PANet~\cite{panet} and BiFPN~\cite{bifpn} further improve bidirectional information exchange and computational efficiency. In steel-surface inspection, these mechanisms are particularly relevant because different defect categories exhibit substantially different spatial statistics. Some defects occupy relatively large regions of the image, whereas others are dominated by fine-scale structures. A fixed feature hierarchy may therefore provide unequal representational capacity across defect morphologies.
+
+\hspace*{2em}Beyond spatial scale, texture is another defining characteristic of metallic surface defects. Conventional convolutional layers can implicitly encode frequency information, but they do not explicitly separate low-frequency semantic structures from high-frequency surface patterns. Frequency-aware representations and attention mechanisms have consequently been investigated in general visual recognition and industrial inspection ~\cite{11094257}. Such approaches suggest that explicitly preserving fine-grained structural information can improve recognition of texture-dominated patterns. However, existing defect-detection methods typically use these representations to improve classification or feature discrimination, rather than explicitly considering how defect texture affects the reliability of bounding-box confidence and instance-level localization.
+
+\hspace*{2em}Data augmentation also requires domain-specific consideration. Transformations designed for natural images do not necessarily preserve the visual evidence required for industrial defects. In particular, aggressive image composition or geometric transformations may alter the effective scale and local texture of small or elongated defects, while orientation-based transformations can be more appropriate for approximately orientation-invariant surface patterns. These observations further indicate that industrial defect detection benefits from representations and training strategies tailored to the morphology of surface defects rather than directly inheriting assumptions from natural-image datasets.
+
+\subsection{Vision Foundation Models for Industrial Inspection}
+
+\hspace*{2em}Vision foundation models have recently provided a complementary direction for improving visual representations under limited task-specific supervision. The Segment Anything Model (SAM)~\cite{Kirillov_2023_ICCV} introduced a promptable segmentation framework trained on the SA-1B dataset, demonstrating strong zero-shot transfer across diverse visual domains. SAM 2~\cite{ravi2025sam} extended this paradigm to both image and video segmentation through a hierarchical vision encoder and streaming memory mechanism, providing stronger generalization and efficient processing of visual sequences.
+
+\hspace*{2em}The representations learned by foundation models are particularly attractive for industrial inspection because industrial datasets often contain substantially fewer annotated samples than large-scale natural-image corpora. Recent studies have therefore investigated the use of SAM and related foundation models for defect segmentation, annotation assistance, weld inspection, and other industrial visual-analysis tasks. These studies suggest that pretrained foundation representations can provide useful generic structural information even when the target domain differs considerably from natural imagery.
+
+\hspace*{2em}However, directly applying the SAM~2 segmentation pipeline to steel-defect detection does not naturally solve the requirements of multi-class object detection. SAM-family models are primarily designed to produce class-agnostic masks conditioned on prompts, whereas industrial inspection requires simultaneous semantic classification, localization, and ranking of multiple defect categories. Moreover, the computational characteristics and prompting requirements of a full segmentation pipeline can be undesirable for real-time production deployment. An alternative is to repurpose the pretrained hierarchical encoder as a dense feature extractor while learning only lightweight task-specific components. Such a strategy preserves transferable visual representations while substantially reducing the number of trainable parameters and the risk of overfitting on small industrial datasets. In this work, we follow this parameter-efficient transfer paradigm by using the hierarchical encoder of SAM~2 as a frozen visual backbone and introducing lightweight adaptation modules at multiple feature stages. The resulting features are subsequently integrated by a task-specific multi-scale detection architecture rather than by the original prompt-driven segmentation decoder.
+
+% \subsection{Localization Quality Estimation and Detection Ranking}
+% To evaluate the detection performance, we adopt four commonly used metrics: Precision (P), Recall (R), AP@50, and AP@50:95. Precision measures the proportion of correctly detected instances among all predicted instances, while Recall measures the proportion of ground-truth instances that are successfully detected. AP@50 denotes the average precision at an IoU threshold of 0.50. AP@50:95 is computed by averaging the AP over IoU thresholds from 0.50 to 0.95 with an interval of 0.05, providing a more comprehensive evaluation of both detection and localization accuracy. Higher values indicate better detection performance.
+
+\subsection{Positioning of This Work}
+
+\hspace*{2em}The preceding studies reveal three complementary but insufficiently connected directions. First, YOLO-style detectors provide an efficient foundation for real-time industrial inspection, but their confidence scores are not necessarily calibrated to instance-level localization quality. Second, multi-scale and texture-aware representations are important for steel defects whose morphology differs substantially across categories, yet these representations are typically optimized for feature discrimination rather than detection ranking. Third, vision foundation models such as SAM~2 offer transferable hierarchical representations that can be exploited under limited annotation, but their original segmentation-oriented formulation does not directly address class-specific detection and confidence ranking.
+
+\hspace*{2em}Our work builds on these observations, but it begins by asking which of the two axes---representation or supervision---still admits improvement on this benchmark. We report a systematic negative answer for the first. Across sixteen purpose-built modules spanning backbone adaptation, neck topology, detection head, label assignment, loss function and training recipe, none clears a pre-registered effect threshold on an independent test partition. Six diagnostic probes localize why: for the most diffuse defect category, the ranking ability extractable from the image saturates at AUC $0.904$ under four feature families and two learner classes, and the residual localization error is invariant not only across random seeds but across a $1.7\times$ span of input resolutions, which places it in the annotation convention rather than in the network's stride geometry. Post-processing, including geometry-conditioned rescoring and per-class non-maximum-suppression thresholds, is worth at most $+0.0045$. These are upper bounds on what the image affords, not failures of architectural search.
+
+\hspace*{2em}The supervision axis behaves differently. The advantage of a frozen SAM~2 encoder over a from-scratch backbone grows monotonically as annotation shrinks, and is equivalent to roughly a $3.2\times$ larger labelling budget at the smallest training size we examine. We therefore treat the frozen prior not as a deployable backbone but as a mechanism for converting annotation budget into accuracy, and ask how much of that conversion survives transfer into a model small enough for a production line. Concretely, we combine a frozen SAM~2 hierarchical encoder with lightweight stage-wise adaptation, efficient bidirectional multi-scale fusion, and a decoupled anchor-free head to form a teacher that is never deployed; its value is transferred to a compact student through two distillation terms, one operating on predictions and one on the channel-count-independent relational structure of neck features, balanced against the supervised loss by a rule fixed before training and consuming no validation information. The design goal is therefore not a better representation of defect morphology per se, but the largest possible transfer of a foundation-model prior into a detector whose parameter count, FLOPs and throughput meet industrial deployment constraints.
+
+
+\section{Methods}
+\label{sec:methods}
+
+\subsection{Overview: Two Models, Two Places}
+
+\hspace*{2em}The proposed framework consists of two networks that occupy different positions in the deployment pipeline. A teacher network built on a frozen vision-foundation encoder is trained and executed offline, where inference latency is unconstrained. A compact student network, containing no pretrained weights of any kind, is the only model that reaches the production line. The teacher is not an intermediate stage of a single model but a mechanism for converting annotation budget into student accuracy; at inference time it is absent. Fig.~\ref{fig:arch} summarizes the data flow, the frozen and trainable partitions, and the two distillation paths.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_arch.pdf}
+\caption{Overview of the proposed framework. The hierarchical encoder is loaded from the official SAM~2 checkpoint and held frozen in evaluation mode; the only parameters trained inside it are four bottleneck adapters inserted at the entry of each stage. The teacher is executed offline and never deployed. Its value reaches the $3.59$\,M student through two distillation terms: pseudo-labels derived from teacher detections on the distillation pool, and the $M\times M$ cosine Gram matrices of the two necks, which are comparable despite the channel mismatch ($96$ for the teacher, $128$ for the student). Arrows entering the loss nodes from the teacher are single-headed because the teacher receives no gradient; those from the student are double-headed, since the two terms update the student only. Term weights follow Eq.~(\ref{eq:balance}).}
+\label{fig:arch}
+\end{figure*}
+
+\hspace*{2em}A detector maps an image to a set of scored boxes,
+\begin{equation}
+f_{\Theta}:\;\mathbf{x}\in\mathbb{R}^{3\times H\times W}\;\longmapsto\;
+\hat{\mathcal{Y}}=\bigl\{(\hat{\mathbf{b}}_i,\,c_i,\,p_i)\bigr\}_{i=1}^{N},
+\qquad \hat{\mathbf{b}}_i\in\mathbb{R}^{4},\;\; c_i\in\{1,\dots,n_c\},\;\; p_i\in[0,1],
+\label{eq:detector}
+\end{equation}
+with $H=W=640$, $n_c=6$ for NEU-DET and $n_c=10$ for GC10-DET, boxes in corner form, and $N$ decided by the post-processing of Eq.~(\ref{eq:pseudo}). Superscripts $T$ and $S$ distinguish teacher from student, $\mathcal{D}_L$ is the labelled training subset and $\mathcal{P}$ the distillation pool, a set of images whose labels the student never sees. The teacher's parameters split into a frozen trunk and a small trained remainder,
+\begin{equation}
+\Theta^{T}=\underbrace{\theta_{\text{trunk}}}_{26.849\,\text{M, frozen}}\;\cup\;
+\underbrace{\{\theta_{\text{ada}},\,\theta_{\text{neck}},\,\theta_{\text{head}}\}}_{1.699\,\text{M, trained}},
+\qquad \nabla_{\theta_{\text{trunk}}}\mathcal{L}\equiv\mathbf{0},
+\label{eq:params}
+\end{equation}
+the second statement holding for the whole schedule. All $3.586$\,M student parameters are trained from random initialization.
+
+\subsection{Teacher: Frozen Hierarchical Encoder with Stage-Entry Adapters}
+
+\hspace*{2em}The teacher backbone is the hierarchical image encoder of SAM~2~\cite{ravi2025sam} in its \textit{tiny} configuration. Of the official checkpoint only the image-encoder trunk is used (154 tensors, $26.849$\,M parameters); the prompt encoder, mask decoder and memory modules are discarded as irrelevant to multi-class detection. The trunk is excluded from the optimizer and additionally pinned to evaluation mode: otherwise stochastic depth would let the same image yield different ``frozen'' features at different steps, and the representation would no longer be fixed.
+
+\hspace*{2em}Adaptation to the steel domain is carried by four bottleneck adapters placed at the \emph{entry} of each stage, i.e. acting on the tensor that enters the stage before its first block executes,
+\begin{equation}
+\mathbf{Z}^{(k)}=\mathcal{B}_k\!\left(\mathcal{A}_k\!\left(\mathbf{Z}^{(k-1)}\right)\right),
+\qquad k=1,\dots,4,
+\label{eq:stage}
+\end{equation}
+where $\mathcal{B}_k$ is the frozen block sequence of stage $k$ and $\mathbf{Z}^{(0)}$ the patch embedding. Each adapter applies a residual correction to one token $\mathbf{z}\in\mathbb{R}^{d_k}$,
+\begin{equation}
+\mathcal{A}_k(\mathbf{z})=\mathbf{z}+s\,\phi\!\Bigl(\mathbf{W}^{k}_{u}\,
+\phi\!\bigl(\mathbf{W}^{k}_{d}\,\mathrm{LN}(\mathbf{z})+\mathbf{b}^{k}_{d}\bigr)+\mathbf{b}^{k}_{u}\Bigr),
+\qquad \mathbf{W}^{k}_{d}\in\mathbb{R}^{d_{h,k}\times d_k},\;\;
+\mathbf{W}^{k}_{u}\in\mathbb{R}^{d_k\times d_{h,k}},
+\label{eq:adapter}
+\end{equation}
+with $\mathrm{LN}$ layer normalization, $\phi$ the GELU non-linearity, bottleneck width $d_{h,k}=d_k/4$ and residual scale $s=1$. The up-projection $\mathbf{W}^{k}_{u}$ is initialized at zero, so every adapter is exactly the identity at step $0$ and the ablation over the number of adapted stages compares like with like. At the stage-entry widths $(d_1,\dots,d_4)=(96,96,192,384)$ the four adapters cost
+\begin{equation}
+|\theta_{\text{ada}}|=\sum_{k=1}^{4}\bigl(2d_kd_{h,k}+d_{h,k}+d_k+2d_k\bigr)=103\,872\approx0.104\,\text{M}
+\label{eq:adaparams}
+\end{equation}
+parameters -- two projections, their biases, and the LayerNorm affine -- the only quantity trained inside the trunk. The placement is deliberate: since the trunk is frozen, every statistic it imposes originates from the SA-1B distribution, and an entry adapter is the only component able to re-centre those statistics before they propagate through a stage rather than after. The encoder emits four maps $\mathbf{C}_2,\dots,\mathbf{C}_5$ of strides $4/8/16/32$ and widths $96/192/384/768$.
+
+\subsection{Multi-Scale Fusion and Detection Head}
+
+\hspace*{2em}Lateral $1\times1$ convolutions bring the four encoder outputs to a common width $W_n$ ($96$ in the teacher, $128$ in the student), giving levels $\mathbf{P}^{0}_{k}$. The stride-$4$ level participates in fusion but carries no head: it is folded once into the stride-$8$ level,
+\begin{equation}
+\mathbf{P}_{3}=\mathrm{Conv}_{1\times1}\bigl([\,\mathbf{P}^{0}_{3}\;\|\;\mathrm{Down}(\mathbf{P}^{0}_{2})\,]\bigr),
+\qquad \mathbf{P}_{l}=\mathbf{P}^{0}_{l}\ \ (l=4,5),
+\label{eq:c2fold}
+\end{equation}
+with $[\,\cdot\,\|\,\cdot\,]$ channel concatenation and $\mathrm{Down}$ a stride-$2$ convolution, so that fine texture evidence reaches the detection levels without the cost of a stride-$4$ head. The levels are then fused by a bidirectional pyramid~\cite{bifpn} of two repeats. Each node takes a convex combination of its inputs, weighted by learnable per-edge scalars $\omega_i$ initialized at one, followed by a residual block $\mathcal{C}$:
+\begin{equation}
+\mathrm{Fuse}\bigl(\mathbf{x}_1,\dots,\mathbf{x}_n\bigr)=\mathcal{C}\!\left(
+\sum_{i=1}^{n}\frac{\mathrm{ReLU}(\omega_i)}{\epsilon+\sum_{j=1}^{n}\mathrm{ReLU}(\omega_j)}\;\mathbf{x}_i\right),
+\qquad \epsilon=10^{-4},
+\label{eq:bifpn}
+\end{equation}
+and one repeat is a top-down pass followed by a bottom-up pass,
+\begin{equation}
+\begin{aligned}
+\tilde{\mathbf{P}}_{4}&=\mathrm{Fuse}\bigl(\mathbf{P}_{4},\,\mathrm{Up}(\mathbf{P}_{5})\bigr), &
+\mathbf{P}^{\prime}_{3}&=\mathrm{Fuse}\bigl(\mathbf{P}_{3},\,\mathrm{Up}(\tilde{\mathbf{P}}_{4})\bigr),\\
+\mathbf{P}^{\prime}_{4}&=\mathrm{Fuse}\bigl(\mathbf{P}_{4},\,\tilde{\mathbf{P}}_{4},\,\mathrm{Down}(\mathbf{P}^{\prime}_{3})\bigr), &
+\mathbf{P}^{\prime}_{5}&=\mathrm{Fuse}\bigl(\mathbf{P}_{5},\,\mathrm{Down}(\mathbf{P}^{\prime}_{4})\bigr),
+\end{aligned}
+\label{eq:bifpnpass}
+\end{equation}
+$\mathrm{Up}$ being bilinear upsampling; the second repeat consumes $\mathbf{P}^{\prime}_{l}$ in place of $\mathbf{P}_{l}$. The head therefore sees three levels $l\in\{3,4,5\}$ of stride $s_l=2^{l}$, holding $A_l=(H/s_l)(W/s_l)$ anchors each and $A=8400$ in total.
+
+\hspace*{2em}The head is anchor-free and decoupled, with \emph{two} branches rather than three. At each anchor $a$ it emits class logits $\mathbf{s}_a\in\mathbb{R}^{n_c}$, whose sigmoids $p_{a,c}$ are the class scores, and, for each side $j\in\{\ell,t,r,b\}$, $K=16$ bin logits $\mathbf{r}_{a,j}$ discretizing the distance from the anchor to that side~\cite{DFL}. The distance is the expectation of that distribution, and the box is obtained by decoding it around the anchor's cell centre $(o^{x}_a,o^{y}_a)$:
+\begin{equation}
+\hat{d}_{a,j}=\sum_{i=0}^{K-1} i\;\mathrm{softmax}(\mathbf{r}_{a,j})_i,
+\qquad
+\hat{\mathbf{b}}_a=s_l\cdot\bigl(o^{x}_a-\hat d_{a,\ell},\; o^{y}_a-\hat d_{a,t},\;
+o^{x}_a+\hat d_{a,r},\; o^{y}_a+\hat d_{a,b}\bigr).
+\label{eq:decode}
+\end{equation}
+Distances live in stride units, and the factor $s_l$ returns the box to image pixels. No objectness branch is used: with per-class logits it duplicates the maximum class response, and we verified that removing it costs nothing.
+
+\hspace*{2em}Levels differ in anchor count by a factor of sixteen, so a shared classification prior would hand the stride-$8$ map sixteen times the negative-sample mass and cause the fine level to lose the early training race. The initial classification bias is therefore tied to each level's own anchor count,
+\begin{equation}
+b^{\text{cls}}_{l}=\log\!\left(\frac{5}{n_c A_l}\right),
+\label{eq:bias}
+\end{equation}
+the logit of the prior positive rate under an assumed five instances per image.
+
+\hspace*{2em}A task-aligned assigner with $\texttt{topk}=10$ decides at every step which anchors answer for which ground-truth box $g$. Its score multiplies the anchor's current classification of that box by its current overlap with it,
+\begin{equation}
+t_{a,g}=p_{a,c_g}^{\,\alpha}\;\mathrm{IoU}\bigl(\hat{\mathbf{b}}_a,\mathbf{b}_g\bigr)^{\,\beta},
+\qquad \alpha=0.5,\;\;\beta=6,
+\label{eq:tal}
+\end{equation}
+evaluated over anchors whose centre lies inside $g$; each box keeps its ten highest, an anchor claimed twice goes to the box of larger IoU, and $g(a)$ denotes the box anchor $a$ retains. The classification target rescales that score within each box so that the box's best anchor carries exactly the IoU it achieves,
+\begin{equation}
+\hat{t}_a=t_{a,g(a)}\cdot
+\frac{\max_{a'\in\Omega^{+}_{g(a)}}\mathrm{IoU}\bigl(\hat{\mathbf{b}}_{a'},\mathbf{b}_{g(a)}\bigr)}{\max_{a'\in\Omega^{+}_{g(a)}}t_{a',g(a)}},
+\qquad \hat{\mathbf{t}}_a=\hat{t}_a\,\mathbf{e}_{c_{g(a)}},
+\label{eq:soft}
+\end{equation}
+where $\Omega^{+}_{g}$ are the anchors assigned to $g$, $\mathbf{e}_c$ is the one-hot vector of class $c$, and $\hat{\mathbf{t}}_a=\mathbf{0}$ outside the positive set $\Omega^{+}$. Without the rescaling the target would be a product of two powers rather than a quantity on the scale of a confidence.
+
+\hspace*{2em}Writing $T=\sum_{a,c}\hat{t}_{a,c}$ for the total target mass, the three supervised terms measure classification, overlap, and the shape of the bin distribution behind each predicted distance:
+\begin{align}
+\mathcal{L}_{\text{BCE}}&=\frac{1}{T}\sum_{a,c}\mathrm{BCE}\bigl(s_{a,c},\,\hat{t}_{a,c}\bigr),
+\label{eq:lcls}\\[2pt]
+\mathcal{L}_{\text{CIoU}}&=\frac{1}{T}\sum_{a\in\Omega^{+}}\hat{t}_a
+\Bigl(1-\mathrm{CIoU}\bigl(\hat{\mathbf{b}}_a,\mathbf{b}_{g(a)}\bigr)\Bigr),
+\label{eq:lbox}\\[2pt]
+\mathcal{L}_{\text{DFL}}&=\frac{1}{T}\sum_{a\in\Omega^{+}}\frac{\hat{t}_a}{4}\sum_{j}
+\Bigl[(i^{+}_{a,j}-d_{a,j})\,\mathrm{CE}\bigl(\mathbf{r}_{a,j},i^{-}_{a,j}\bigr)
++(d_{a,j}-i^{-}_{a,j})\,\mathrm{CE}\bigl(\mathbf{r}_{a,j},i^{+}_{a,j}\bigr)\Bigr],
+\label{eq:ldfl}
+\end{align}
+where $d_{a,j}$ is the target distance and $i^{-}_{a,j}=\lfloor d_{a,j}\rfloor$, $i^{+}_{a,j}=i^{-}_{a,j}+1$ the two bins bracketing it, so Eq.~(\ref{eq:ldfl}) divides the loss between them in proportion to their closeness to the target. Positives are weighted by their own soft target, and the common normalizer $T$ keeps images with many and few instances comparable. Overlap is measured by complete IoU,
+\begin{equation}
+\mathrm{CIoU}=\mathrm{IoU}-\frac{\rho^{2}}{c^{2}}-\lambda v,
+\qquad
+v=\frac{4}{\pi^{2}}\left(\arctan\frac{w}{h}-\arctan\frac{\hat{w}}{\hat{h}}\right)^{2},
+\qquad
+\lambda=\frac{v}{1-\mathrm{IoU}+v},
+\label{eq:ciou}
+\end{equation}
+which adds to the overlap the centre distance $\rho$ normalized by the diagonal $c$ of the smallest enclosing box, and the aspect-ratio disagreement $v$ between the annotated size $(w,h)$ and the predicted size $(\hat w,\hat h)$. The supervised objective is their fixed combination,
+\begin{equation}
+\mathcal{L}_{\text{det}}\bigl(f(\mathbf{x}),\mathcal{Y}\bigr)=
+7.5\,\mathcal{L}_{\text{CIoU}}+1.5\,\mathcal{L}_{\text{DFL}}+0.5\,\mathcal{L}_{\text{BCE}},
+\label{eq:det}
+\end{equation}
+computed against human labels on $\mathcal{D}_L$ and against teacher pseudo-labels on $\mathcal{P}$. The assignment budget is not a free hyper-parameter: reducing $\texttt{topk}$ to one-to-one assignment costs $0.0526$ mAP$_{50}$, and probing shows the mechanism is supervision sparsification rather than false-positive suppression.
+
+\subsection{Student and the Distillation Objective}
+
+\hspace*{2em}The student replaces the frozen encoder with a CSPDarknet backbone at width $0.25$ and depth $0.34$, keeps the bidirectional neck at $W_n=128$ and a head of identical topology, so Eqs.~(\ref{eq:decode})--(\ref{eq:det}) apply to it verbatim. All $3.586$\,M parameters are randomly initialized; no COCO or other pretrained weights enter the student, so the foundation-model prior can reach it only through the two terms below, both evaluated on the pool $\mathcal{P}$.
+
+\hspace*{2em}\textbf{Prediction term ($\mathcal{L}_A$).} Teacher detections on a pooled image $\mathbf{u}$ become a pseudo-annotation once thresholded and reduced by class-wise non-maximum suppression,
+\begin{equation}
+\hat{\mathcal{Y}}^{T}(\mathbf{u})=\mathrm{NMS}_{\tau_{\text{iou}}}
+\Bigl(\bigl\{(\hat{\mathbf{b}}_i,c_i,p_i)\in f^{T}(\mathbf{u})\;:\;p_i\ge\tau_{\text{conf}}\bigr\}\Bigr),
+\qquad \tau_{\text{conf}}=0.25,\;\; \tau_{\text{iou}}=0.65,
+\label{eq:pseudo}
+\end{equation}
+and supervise the student through the same detection objective,
+\begin{equation}
+\mathcal{L}_{A}=\mathbb{E}_{\mathbf{u}\sim\mathcal{P}}\Bigl[
+\mathcal{L}_{\text{det}}\bigl(f^{S}(\mathbf{u}),\,\mathrm{sg}[\hat{\mathcal{Y}}^{T}(\mathbf{u})]\bigr)\Bigr],
+\label{eq:lossA}
+\end{equation}
+with $\mathrm{sg}[\cdot]$ the stop-gradient. The confidence threshold is the detector's measured operating point rather than a permissive value, since the box-count analysis of Sec.~\ref{sec:results} shows that no class over-fires there.
+
+\hspace*{2em}\textbf{Relational term ($\mathcal{L}_B$).} This term transfers not what the teacher predicts but how its neck relates positions of one image to each other. At each level, $M=256$ positions $\Omega_l$ are drawn once for both networks -- same image, same stride, grids corresponding cell for cell -- their channel vectors $\mathbf{z}_m$ are $\ell_2$-normalized and collected as the columns of $\hat{\mathbf{Z}}_l$, and the Gram matrix
+\begin{equation}
+\mathbf{G}_{l}=\hat{\mathbf{Z}}_{l}^{\!\top}\hat{\mathbf{Z}}_{l}\in\mathbb{R}^{M\times M},
+\qquad G_{l,mm'}=\cos\angle(\mathbf{z}_m,\mathbf{z}_{m'}),
+\label{eq:gram}
+\end{equation}
+records the cosine similarity of every sampled pair. The student is asked to reproduce the teacher's matrix under a smooth-$\ell_1$ penalty $h$, averaged over the three levels and all $M^2$ entries,
+\begin{equation}
+\mathcal{L}_{B}=\frac{1}{3}\sum_{l=3}^{5}\frac{1}{M^{2}}\sum_{m,m'}
+h\Bigl(G^{S}_{l,mm'}-\mathrm{sg}\bigl[G^{T}_{l,mm'}\bigr]\Bigr).
+\label{eq:lossB}
+\end{equation}
+Two properties make this the right object to match. $\mathbf{G}_l$ is $M\times M$ whatever the channel count, so the teacher's $96$ channels and the student's $128$ -- a mismatch in the direction opposite to the usual teacher-wider case -- need no projection layer, which would add trainable parameters that our ablations find harmful in this regime. And $\mathbf{G}_l$ is invariant to any orthogonal change of channel basis, $(\mathbf{Q}\hat{\mathbf{Z}})^{\top}(\mathbf{Q}\hat{\mathbf{Z}})=\hat{\mathbf{Z}}^{\top}\hat{\mathbf{Z}}$, so what transfers is the geometry the teacher imposes on positions, not the basis in which it is expressed.
+
+\hspace*{2em}The pool depends on the annotation regime. With $\mathcal{S}_{\rho}$ the class-stratified sampler drawing a fraction $\rho$ of the training split $\mathcal{D}$,
+\begin{equation}
+\mathcal{D}_L=\mathcal{S}_{\rho}(\mathcal{D}),
+\qquad
+\mathcal{P}=\begin{cases}
+\mathcal{D}\setminus\mathcal{D}_L, & \rho<1,\\[2pt]
+\mathcal{D}, & \rho=1,
+\end{cases}
+\label{eq:pool}
+\end{equation}
+and the teacher is trained on exactly the same $\mathcal{D}_L$. For $\rho<1$ it has therefore never seen a label for any image in $\mathcal{P}$, and the procedure consumes no annotation beyond what the student already has; under full supervision the complement is empty, $\mathcal{P}$ is the training split itself and the scheme reduces to conventional knowledge distillation. Labels of pooled images are zeroed on load, so that any accidental read degrades to an empty annotation rather than leaking ground truth. The teacher is kept in evaluation mode with gradients disabled and is deliberately not registered as a submodule of the student, so that neither checkpoint serialization nor the periodic copy used for exponential moving averages can transfer teacher weights into the student artifact.
+
+\subsection{Automatic Balancing of the Distillation Terms}
+
+\hspace*{2em}The three terms differ in natural magnitude by three orders of magnitude: over the first steps, $\overline{\mathcal{L}_{\text{det}}}\approx 100$, $\overline{\mathcal{L}_A}\approx 101$ and $\overline{\mathcal{L}_B}\approx 0.17$. A shared weight would let the prediction term absorb nearly the whole gradient while leaving the relational term inert, and neither measurement could then be attributed to its term. Manual tuning is equally unsatisfactory, since any weight selected on validation performance would contaminate the protocol of Sec.~\ref{sec:eval}.
+
+\hspace*{2em}We therefore fix the balance by construction. Over the first $N=20$ steps the two distillation terms are computed but not back-propagated, so that training is bit-identical to the no-distillation control, and only their running means $\overline{\mathcal{L}_X}=\frac{1}{N}\sum_{n\le N}\mathcal{L}^{(n)}_{X}$ are accumulated. The weights are then locked once,
+\begin{equation}
+w_{X} \;=\; \gamma\,\frac{\overline{\mathcal{L}_{\text{det}}}}{\overline{\mathcal{L}_{X}}},
+\qquad X \in \{A, B\},\quad \gamma = 0.5,
+\label{eq:balance}
+\end{equation}
+and the objective actually optimized for the rest of training is
+\begin{equation}
+\mathcal{L} \;=\; \mathcal{L}_{\text{det}} \;+\; w_A \mathcal{L}_A \;+\; w_B \mathcal{L}_B ,
+\label{eq:total}
+\end{equation}
+evaluated at every step on a labelled batch from $\mathcal{D}_L$ and an independently drawn pooled batch from $\mathcal{P}$. Since $w_X\overline{\mathcal{L}_X}=\gamma\,\overline{\mathcal{L}_{\text{det}}}$ at the moment of locking, each distillation term contributes the same fixed fraction $\gamma$ of the supervised loss -- not to be confused with the assigner exponent $\alpha$ of Eq.~(\ref{eq:tal}) -- so the two arms are equally weighted by construction and any difference between them is a property of the terms rather than of a tuning decision. The locked values are recorded per run for audit; in our experiments $w_A\approx 0.49$ and $w_B\approx 290$.
+
+\section{Experiment}
+
+\subsection{Data Preprocessing}
+
+\subsubsection{Dataset Properties and Sanitization}
+\hspace*{2em}To evaluate the proposed method, experiments are conducted on two publicly available industrial surface defect detection benchmarks. Specifically, the NEU-DET\cite{ref2} dataset comprises 1,800 hot-rolled steel strip images with a resolution of 200×200 pixels,covering six defect categories: crazing, inclusions, patches, pits, rolled-in scale, and scratches.The GC10-DET\cite{GC10-DET} dataset contains 2,280 cold-rolled steel sheet images with a resolution of 2048×1000 pixels, encompassing ten defect types: punching, weld line, crescent gap, water spot, oil spot, silk spot, inclusion, rolled pit, crease, and waist folding. Both datasets provide instance-level bounding box annotations in the VOC format, which are subsequently standardized into the YOLO format $(c,x_c,y_c,w,h)$.
+
+%To mitigate the risks of overfitting and inflated false-positive rates associated with a single validation set, a stratified three-way split is performed on our datasets. In Tab.\ref{tab:dataset_split}, taking the NEU-DET dataset as an example, the images are partitioned into a training set (1,260 images), a validation set (270 images), and an independent test set (270 images), maintaining a ratio of 70\%, 15\%, and 15\%, respectively, while preserving the original class distribution. The validation set is utilized for hyperparameter tuning and model selection, whereas the test set is reserved exclusively for the final evaluation to yield unbiased generalization performance. The GC10-DET dataset follows the same partitioning protocol. Furthermore, all splitting processes are conducted with a fixed random seed to ensure the reproducibility of the experiments.%
+
+\subsubsection{Dataset Properties and Cleaning}
+
+\hspace*{2em}A critical methodological flaw in existing NEU-DET literature is the reliance on a two-way (train/val) split, where reported test performances are frequently derived from the best epoch on the validation set. Our empirical analysis reveals that applying these validation-optimized weights to an unseen test set results in a systematic performance degradation. This drop in accuracy often exceeds the marginal improvements claimed in many recent publications. Therefore, establishing an independent test set is a fundamental prerequisite for the validity of our conclusions.
+
+To ensure fair cross-dataset evaluation, we enforce an identical 70\%/15\%/15\% (train/val/test) partitioning protocol for both datasets. The split is strictly stratified based on the primary category (the class with the most bounding boxes) of each image, utilizing a fixed random seed (0) and symbolic links to prevent data duplication.
+
+\begin{table}[h]
+\centering
+\caption{Dataset Partitioning Protocol Details.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Dataset} & \textbf{Train Split} & \textbf{Validation Split} & \textbf{Test Split} & \textbf{Avg. Boxes} \\
+\midrule
+\textbf{NEU-DET} & 1260 imgs / 2907 boxes & 270 imgs / 641 boxes & 270 imgs / 641 boxes & 2.31 \\
+\textbf{GC10-DET} & 1596 imgs / 2474 boxes & 344 imgs / 548 boxes & 340 imgs / 520 boxes & 1.55 \\
+\bottomrule
+\end{tabular}%
+}
+\label{tab:dataset_split}
+\end{table}
+
+\subsubsection{Domain-Specific Data Augmentation}
+\hspace*{2em}Industrial defect images lack the spatial and gravitational priors inherent to natural scenes. Consequently, while vertical flipping and $90^\circ$ rotations often degrade performance in standard object detection, they serve as highly effective augmentations for steel surface defects. Our augmentation pipeline applies transformations with the following probabilities and magnitudes: 
+
+\begin{table}[h]
+\centering
+\caption{Augmentation pipeline. Mosaic is disabled by measurement, not by default.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcl}
+\toprule
+\textbf{Transform} & \textbf{Probability / magnitude} & \textbf{Rationale} \\
+\midrule
+Horizontal flip & $p=0.5$ & no left--right prior on a rolled surface \\
+Vertical flip & $p=0.3$ & no gravitational prior \\
+Rotation $90^\circ$ & $p=0.3$ & defect appearance is orientation-agnostic \\
+Brightness jitter & $p=0.3$ & tolerates illumination drift on the line \\
+Affine scaling & $0.5$ & scale variation across categories \\
+Affine translation & $0.1$ & position is uninformative \\
+\midrule
+\textbf{Mosaic} & \textbf{0.0 (disabled)} & \textbf{see text: $0.5536$ vs.\ $0.756$ mAP$_{50}$} \\
+\bottomrule
+\end{tabular}}
+\label{tab:augmentation}
+\end{table}
+
+% TODO: 若要保留原计划的可视化对照（原图 / 各变换后的图），把下表取消注释并补图路径。
+% \begin{table}[h]\centering
+% \caption{Qualitative comparison of individual data augmentations.}
+% \resizebox{\columnwidth}{!}{\begin{tabular}{ccccccc}
+% \toprule
+% \textbf{Original} & \textbf{H-Flip} & \textbf{V-Flip} & \textbf{Rot-90$^\circ$} & \textbf{Brightness} & \textbf{Scaling} & \textbf{Translation} \\
+% \midrule
+% \includegraphics[width=2cm]{fig/aug_orig.png} & ... \\
+% \bottomrule
+% \end{tabular}}
+% \label{tab:aug_visual}
+% \end{table}
+
+Notably, we completely disable Mosaic augmentation (probability set to 0.0). This is not a default heuristic but an empirically derived constraint: controlled experiments utilizing Mosaic augmentation resulted in an mAP50 of 0.5536, severely underperforming the 0.756 achieved when disabled. Because NEU-DET images inherently possess a low spatial resolution ($200 \times 200$ px), defects naturally occupy a massive proportion of the field of view. The four-image concatenation intrinsic to Mosaic compresses these individual defects beyond recognizable microscopic scales, destroying the essential texture features required for classification.
+
+\subsubsection{Scale Distribution and Architectural Implications}
+\hspace*{2em}We analyzed the bounding box scale distribution within the NEU-DET training set to inform our network architecture. Scale is defined by $\sqrt{w \cdot h}$ relative to the original 200 px image width.
+
+\begin{table}[h]
+\centering
+\caption{Bounding Box Scale Distribution in the NEU-DET Training Set.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Category} & \textbf{Box Count} & \textbf{Median (px)} & \textbf{Mean (px)} & \textbf{Max (px)} \\
+\midrule
+crazing & 477 & 91.5 & 92.9 & 151.4 \\
+inclusion & 700 & 39.8 & 47.3 & 141.0 \\
+patches & 613 & 60.6 & 67.3 & 162.5 \\
+pitted\_surface & 307 & 146.5 & 144.1 & 199.0 \\
+rolled-in\_scale & 440 & 71.4 & 73.8 & 153.5 \\
+scratches & 370 & 56.1 & 58.1 & 135.3 \\
+\bottomrule
+\end{tabular}%
+}
+\label{tab:scale_distribution}
+\end{table}
+
+The bounding box sizes exhibit an intra-dataset scale variation approaching a factor of four. Crucially, the \textit{pitted\_surface} class presents a median box dimension of 146 px (73\% of the image), with maximum dimensions encompassing nearly the entire spatial footprint (199 px). When the network input is standardized to $640 \times 640$ px, these macro-defects map to regions of approximately 469 px, i.e. a half-side of roughly 234 px.
+
+This distribution directly constrains the regression head. Because the Distribution Focal Loss discretizes the four side distances in stride units and truncates at $\texttt{reg\_max}-1 = 15$, the stride-$8$, stride-$16$ and stride-$32$ levels can express half-sides of at most $120$, $240$ and $480$ px respectively. The median \textit{pitted\_surface} instance is therefore inexpressible at stride $8$ and must be carried by the two coarser levels, whereas the median \textit{inclusion} instance ($39.8$ px, i.e. $127$ px at $640$ px input) is comfortably within the finest level. The same arithmetic explains why simply enlarging $\texttt{reg\_max}$ to $24$ or $32$ yields no improvement in our ablations: it extends the representable range, which is not the binding constraint, without refining resolution. It also motivates retaining the stride-$4$ encoder output inside the fusion stage, where it enriches the stride-$8$ level with fine texture evidence, rather than adding a stride-$4$ detection level that no defect category in either dataset requires.
+
+\subsection{Evaluation Indicators}
+\label{sec:eval}
+
+\hspace*{2em}Detection quality is reported with four standard metrics: Precision ($P$), Recall ($R$), AP@50 and AP@50:95. Precision is the fraction of predicted instances that are correct and Recall the fraction of ground-truth instances recovered; both are read at the maximum-$F_1$ operating point of the IoU$=0.5$ curve, with the threshold selected on validation and applied unchanged to test. AP@50 is the $101$-point interpolated average precision at IoU $0.5$, and AP@50:95 averages AP over IoU thresholds from $0.50$ to $0.95$ in steps of $0.05$. Classes with no ground-truth instance in the evaluated split are excluded from the mean, which makes a model trained on the merged $16$-class label space directly comparable to a $6$-class model when both are evaluated on images from the NEU-DET domain only.
+
+\hspace*{2em}Beyond the metrics themselves, three protocol elements are necessary for the conclusions of this paper to be interpretable.
+
+\textbf{Independent test partition.} All reported numbers are computed on the test split of Table~\ref{tab:dataset_split} unless explicitly labelled as validation. Model selection, early stopping, and any threshold choice use the validation split only.
+
+\textbf{Pre-registration.} For every experiment we fix, before launching it, the comparison to be made, the number of seeds, and the minimum detectable effect (MDE). The MDE is computed from the measured paired standard deviation of the relevant contrast rather than assumed; for the low-annotation distillation comparison, for instance, the paired standard deviation of $0.0567$ over ten seeds gives an MDE of $0.045$ at $t=2.5$. Results that do not clear their own threshold are reported as null, with the number, and are not re-analysed under a different criterion.
+
+\textbf{Paired analysis.} The run seed controls both network initialization and, where a stratified subset of the training data is used, the identity of that subset. Two arms sharing a seed therefore see identical images, and all contrasts are evaluated as paired $t$-tests over seeds. Where the quantity of interest is stability rather than the mean, we compare seed variances with an $F$-test. We report $t$ and $n$ for every comparison, including those that fail.
+
+\section{Results}
+\label{sec:results}
+
+\subsection{The Validation-Only Protocol Is Not Reliable}
+
+\hspace*{2em}Table~\ref{tab:valtest} quantifies the cost of the two-way protocol that dominates this benchmark. The degradation from validation to test is not a constant offset that cancels in comparisons: it is nearly four times larger for a from-scratch CNN than for the frozen-prior model, and largest of all for the YOLOv8s baseline. Consequently, on validation the frozen prior appears to lead by $+0.0189$ ($t=4.18$), which does not clear our threshold, whereas on test it leads by $+0.0542$ ($t=6.03$), which does. A validation-only protocol would have discarded the single intervention in this paper that works.
+
+\hspace*{2em}This also determines how we compare with published work. Reproducing the YOLOv8 baseline of Dynamic-YOLO~\cite{ref1} with the same code and recipe on our split yields $0.7301\pm0.0039$ validation mAP$_{50}$ ($n=3$) against the $0.730$ reported---agreement to three decimals---while the same weights score $0.6601$ on our held-out test set. Published numbers on this benchmark are therefore validation numbers, and we compare only against baselines we have run ourselves.
+
+\begin{table}[h]
+\centering
+\caption{Validation overstates test by a model-dependent margin. NEU-DET, 640 px, mAP$_{50}$, $n=3$.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Configuration} & \textbf{Trainable} & \textbf{val} & \textbf{test} & \textbf{val$-$test} \\
+\midrule
+Frozen encoder + adapters & 1.70 M & 0.7721 & \textbf{0.7594} & \textbf{0.0126} \\
+CSPDarknet + BiFPN w128 & 7.0 M & 0.7532 & 0.7052 & \textbf{0.0480} \\
+CSPDarknet + BiFPN w192 & 10.0 M & 0.7418 & 0.7223 & 0.0195 \\
+YOLOv8s (our calibration) & 11 M & 0.7301 & 0.6601 & \textbf{0.0700} \\
+\bottomrule
+\end{tabular}}
+\label{tab:valtest}
+\end{table}
+
+\subsection{What the Frozen Prior Is Worth in Annotation}
+
+\hspace*{2em}Table~\ref{tab:curve} reports the data-efficiency curve. The most actionable reading is not the difference in mAP but its conversion into annotation: the frozen encoder reaches $0.6038$ with $126$ images, a level a from-scratch CNN attains only at approximately $406$ images by logarithmic interpolation between the $315$- and $630$-image measurements. The prior is therefore worth about $3.2\times$ the labelling budget. The advantage decays monotonically as annotation grows, which is the signature of a supervision effect rather than a capacity effect, and it replicates on the second dataset, where at $10\%$ annotation the frozen encoder reaches $0.4259$ test mAP$_{50}$ against $0.2008$ for the from-scratch student ($+0.2251$, $n=3$).
+
+\begin{table}[h]
+\centering
+\caption{Data-efficiency curve. NEU-DET, 256 px, validation mAP$_{50}$, $n=3$--$7$.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Images} & \textbf{Scratch} & \textbf{COCO} & \textbf{Frozen} & \textbf{$\Delta$ vs.\ scratch} & \textbf{$t$} \\
+\midrule
+126 & 0.3836 & 0.5521 & 0.6038 & $+0.2202$ & 7.23 \\
+315 & 0.5592 & 0.6764 & 0.6971 & $+0.1380$ & 15.92 \\
+630 & 0.6814 & 0.7310 & 0.7348 & $+0.0534$ & 6.71 \\
+1260 & 0.7552 & 0.7622 & 0.7707 & $+0.0155$ & 2.86 \\
+\bottomrule
+\end{tabular}}
+\label{tab:curve}
+\end{table}
+
+\subsection{Main Result: Full Supervision}
+
+\hspace*{2em}Table~\ref{tab:full} reports the deployment configuration. Distillation adds $+0.0404$ mAP$_{50}$ over an identically-sized control ($t=6.49$, $n=3$, paired) and brings the $3.586$\,M student to within $0.0120$ of its $28.549$\,M teacher, a difference that does not reach significance ($t=-2.10$). The student attains $98.4\%$ of the teacher's accuracy with $8.0\times$ fewer parameters, $5.6\times$ fewer FLOPs, and $1.29\times$ the throughput at batch 1 rising to $5.7\times$ at batch 8---the teacher's attention blocks saturate the device far earlier than the student's convolutions, so the throughput advantage grows with the batch size a production line would actually use.
+
+\hspace*{2em}The stricter metric tells a stronger story than mAP$_{50}$. On mAP$_{50:95}$, which weights localization quality across IoU thresholds from $0.50$ to $0.95$, distillation gains $+0.0442$ over the control ($t=11.34$) against $+0.0404$ on mAP$_{50}$, and the distilled student \emph{matches or slightly exceeds} its own teacher ($0.4131$ against $0.4074$; paired $\Delta=+0.0057$, $t=0.78$, not significant). Two readings are consistent with this. The transfer is not merely teaching the student where defects are---which mAP$_{50}$ mostly measures---but how tightly to bound them; and since Sec.~\ref{sec:results} shows the residual box error to be annotation-bound, a student that inherits the teacher's box conventions through pseudo-labels converges to those conventions more closely than one fitting the ground truth alone. The seed standard deviation on this metric collapses to $0.0010$, an order of magnitude below the control's $0.0059$.
+
+\begin{table}[h]
+\centering
+\caption{Full supervision, NEU-DET test, 640 px. Our models are $n=3$ paired; reference detectors are $n=3$ independent runs under the protocol of Sec.~\ref{sec:eval}. Throughput is a forward-only measurement (no NMS) at $640$ px, averaged over 30 iterations after 5 warm-up passes, with \emph{all seven models benchmarked in one process on one NVIDIA A100-PCIE-40GB}. Differences against reference detectors are two-sample (Welch), since the codebases do not share a random-number stream.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llccccccc}
+\toprule
+\textbf{Model} & \textbf{Init.\ / recipe} & \textbf{mAP$_{50}$} & \textbf{mAP$_{50:95}$} & \textbf{$P$} & \textbf{$R$} & \textbf{Params} & \textbf{GFLOPs} & \textbf{FPS$_{b1}$/$_{b8}$} \\
+\midrule
+\multicolumn{9}{l}{\textit{Reference detectors}}\\
+YOLOv8n~\cite{yolov8} & scratch, ours & 0.7068 $\pm$ 0.0177 & 0.3838 $\pm$ 0.0161 & --- & --- & 3.01 M & 8.2 & \textbf{124.0 / 937.3} \\
+YOLOv8s~\cite{yolov8} & scratch, ours & 0.6958 $\pm$ 0.0048 & 0.3764 $\pm$ 0.0068 & --- & --- & 11.14 M & 28.7 & 121.9 / 921.0 \\
+RT-DETR-l~\cite{RT-DETR} & COCO, mosaic & 0.6645 $\pm$ 0.0225 & 0.3675 $\pm$ 0.0103 & --- & --- & 32.00 M & 105.4 & 23.4 / 153.0 \\
+YOLOv8s~\cite{yolov8} & COCO, mos., 300 ep & 0.6601 & --- & --- & --- & 11.14 M & 28.7 & 122.6 / 921.0 \\
+\midrule
+\multicolumn{9}{l}{\textit{This work}}\\
+Teacher (frozen enc.) & --- & \textbf{0.7593 $\pm$ 0.0058} & 0.4074 $\pm$ 0.0119 & 0.781 & 0.728 & 28.55 M & 85.9 & 62.0 / 108.6 \\
+Student, from scratch & --- & 0.7069 $\pm$ 0.0114 & 0.3689 $\pm$ 0.0059 & 0.731 & 0.705 & 3.59 M & 15.3 & 80.4 / 612.8 \\
+\textbf{Student + distill.} & --- & 0.7473 $\pm$ 0.0042 & \textbf{0.4131 $\pm$ 0.0010} & 0.764 & 0.726 & \textbf{3.59 M} & \textbf{15.3} & 80.0 / 615.2 \\
+\bottomrule
+\end{tabular}}
+\label{tab:full}
+\end{table}
+
+\hspace*{2em}Table~\ref{tab:full} also situates the result against four reference detectors that we trained and evaluated ourselves under the identical protocol. Two observations follow.
+
+\hspace*{2em}First, the transformer detector that the literature treats as the stronger reference does not transfer well to this task under a held-out test partition. RT-DETR-l reaches $0.6645$ with $32.00$\,M parameters and $105.4$ GFLOPs; our distilled student exceeds it by $+0.0828$ mAP$_{50}$ ($t=6.27$) and $+0.0456$ mAP$_{50:95}$ ($t=7.63$) while using $8.9\times$ fewer parameters, $6.9\times$ fewer floating-point operations, and running $3.4\times$ faster ($80.0$ against $23.4$ FPS at batch 1). This is the one comparison in which our model dominates on every axis simultaneously.
+
+\hspace*{2em}Against the YOLO references the trade-off is real and must be stated rather than elided. The student is more accurate than YOLOv8s by $+0.0515$ mAP$_{50}$ ($t=14.11$) / $+0.0367$ mAP$_{50:95}$ ($t=9.30$), and than YOLOv8n---the strongest reference we obtained---by $+0.0405$ ($t=3.85$) / $+0.0293$ ($t=3.16$), but it is \emph{slower than both}: $80.0$ FPS against $121.9$ and $124.0$ at batch 1, and $615$ against $921$ and $937$ at batch 8. This is so despite the student having $3.1\times$ fewer parameters and $1.9\times$ fewer operations than YOLOv8s, and it is worth stating why, because it is a general caveat for parameter-efficient designs. A bidirectional pyramid with learnable per-edge weights performs many small fusion operations over four levels; these are cheap in floating-point terms but poorly matched to the memory-bandwidth and kernel-launch characteristics of the device, whereas YOLOv8's path-aggregation neck executes fewer, larger convolutions. \textbf{Parameter and FLOP counts are therefore not a proxy for latency here}, and a deployment constrained purely by cycle time should prefer YOLOv8n. Our claim is the narrower one: at a stated throughput cost of roughly $1.5\times$, a substantially more accurate detector is available in the same parameter class.
+
+\hspace*{2em}We note in passing that YOLOv8n outperforms YOLOv8s on this benchmark despite having a quarter of the parameters, and that the two run at indistinguishable throughput at batch 1---both observations consistent with capacity not being the binding constraint on this task.
+
+\hspace*{2em}Second, the recipe used in the published literature transfers worse than our own. A COCO-initialized YOLOv8s trained for 300 epochs with mosaic---the configuration that reproduces the published validation number to three decimals---scores $0.6601$ on test, i.e.\ \emph{below} the same architecture trained from scratch under our augmentation policy ($0.6958$). We therefore report the $+0.0872$ margin against that configuration only as evidence that natural-image augmentation priors do not transfer to steel surfaces, and we take YOLOv8n as the baseline against which our method should be judged.
+
+\hspace*{2em}The margin over the strongest reference must in addition be decomposed: our from-scratch control at the same size already reaches $0.7069$, so most of the $+0.0405$ over YOLOv8n is attributable to the student architecture and training policy, and distillation contributes the $+0.0404$ measured against that control. We claim the method for the second term only.
+
+\hspace*{2em}Table~\ref{tab:perclass} resolves the aggregate by class and ties the result back to the diagnostics. The class ordering is identical under all three models, and the two classes with the weakest annotation boundaries, \textit{crazing} and \textit{rolled-in\_scale}, remain lowest irrespective of how much supervision is supplied. On the two classes with sharp boundaries, \textit{patches} and \textit{scratches}, the distilled student in fact exceeds its own teacher. This is the per-class expression of the claim that the residual error is annotation-bound rather than capacity-bound.
+
+\begin{table}[h]\centering
+\caption{Per-class results. NEU-DET test, 640 px, mean of three seeds. AP$_{50}$
+(AP$_{50:95}$ in parentheses). The ordering is stable across all three models and
+matches the diagnostic analysis: the two classes with the weakest annotation
+boundaries, \textit{crazing} and \textit{rolled-in\_scale}, remain lowest
+regardless of supervision.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrccc}
+\toprule
+\textbf{Class} & \textbf{$n_{\text{gt}}$} & \textbf{Student (scratch)} & \textbf{Student + distill.} & \textbf{Teacher} \\
+\midrule
+crazing          & 102 & 0.333 (0.109) & 0.416 (0.150) & 0.427 (0.142) \\
+inclusion        & 153 & 0.764 (0.359) & 0.785 (0.383) & 0.789 (0.367) \\
+patches          & 138 & 0.895 (0.563) & \textbf{0.921 (0.617)} & 0.911 (0.607) \\
+pitted\_surface  & 64  & 0.727 (0.433) & 0.752 (0.468) & 0.784 (0.469) \\
+rolled-in\_scale & 95  & 0.611 (0.270) & 0.648 (0.314) & 0.697 (0.325) \\
+scratches        & 89  & 0.912 (0.480) & \textbf{0.962 (0.547)} & 0.949 (0.535) \\
+\midrule
+\textbf{mean}    & 641 & 0.707 (0.369) & \textbf{0.747 (0.413)} & 0.759 (0.407) \\
+\bottomrule
+\end{tabular}}
+\label{tab:perclass}
+\end{table}
+
+\subsection{Low-Annotation Regime}
+
+\hspace*{2em}Table~\ref{tab:lowlabel} reports ten paired runs at $126$ labelled images, where the distillation pool is the $1{,}134$-image complement. Both pre-registered criteria---a mean gain above the measured MDE of $+0.045$, and a significant reduction in seed variance---are met by the prediction term and by the combination. The variance result is the cleaner of the two: the seed standard deviation falls from $0.0482$ to $0.0154$ ($F=9.75$, $p<0.01$), approaching the teacher's own $0.0123$. Distillation therefore transfers stability, not only accuracy---a property of direct industrial relevance, since a deployed model is trained once and its seed is not re-drawn.
+
+\begin{table}[h]
+\centering
+\caption{Low-annotation regime. NEU-DET test, 126 labels, 256 px, $n=10$, paired. ``Gap'' is the fraction of the teacher--student difference recovered.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Model} & \textbf{mAP$_{50}$} & \textbf{sd} & \textbf{$\Delta$} & \textbf{$t$} & \textbf{Gap} \\
+\midrule
+Student, from scratch & 0.4322 & 0.0482 & --- & --- & --- \\
+\quad + relational term & 0.4856 & 0.0436 & $+0.0534$ & 3.88 & 34\% \\
+\quad + prediction term & 0.5349 & 0.0240 & $+0.1028$ & 8.44 & 66\% \\
+\quad \textbf{+ both} & \textbf{0.5513} & \textbf{0.0154} & $\mathbf{+0.1191}$ & \textbf{7.74} & \textbf{77\%} \\
+Teacher & 0.5875 & 0.0123 & --- & --- & --- \\
+\bottomrule
+\end{tabular}}
+\label{tab:lowlabel}
+\end{table}
+
+\subsection{Ablation: Which Term Carries the Transfer}
+
+\hspace*{2em}Table~\ref{tab:arms} separates the two distillation terms in both annotation regimes. The prediction term dominates in each: it accounts for most of the transfer whether the student holds $126$ labels or $1{,}260$. The relational term alone is significant at $126$ labels ($t=3.88$) but not under full supervision ($t=1.71$).
+
+\hspace*{2em}The effect that holds in both regimes is the increment of the combination over the prediction term alone: $+0.0164$ ($t=2.34$) at $126$ labels and $+0.0104$ ($t=6.69$) at full supervision. The relational term is weak in isolation yet supplies something the pseudo-labels do not. We state this, and no more; in particular we have no evidence for a division of labour between the two terms that varies with annotation budget, and Sec.~\ref{sec:falsified} reports that we predicted one and were wrong.
+
+\begin{table}[h]
+\centering
+\caption{Distillation term ablation. NEU-DET test mAP$_{50}$, paired, measured against the no-distillation control of the corresponding regime.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+ & \multicolumn{2}{c}{\textbf{126 labels} ($n=10$)} & \multicolumn{2}{c}{\textbf{Full} ($n=3$)} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+\textbf{Configuration} & $\Delta$ & $t$ & $\Delta$ & $t$ \\
+\midrule
+Relational term only & $+0.0534$ & 3.88 & $+0.0171$ & 1.71 (n.s.) \\
+Prediction term only & $+0.1028$ & 8.44 & $+0.0299$ & 6.20 \\
+Both & $+0.1191$ & 7.74 & $+0.0404$ & 6.49 \\
+\midrule
+Both $-$ prediction only & $+0.0164$ & 2.34 & $+0.0104$ & 6.69 \\
+\bottomrule
+\end{tabular}}
+\label{tab:arms}
+\end{table}
+
+\subsection{Cross-Dataset Replication with a Single Generalist Teacher}
+
+\hspace*{2em}Merging NEU-DET and GC10-DET into a single $16$-class corpus of $2{,}856$ images---the class named \textit{inclusion} in both datasets is kept separate, since the localization analysis below establishes that box conventions are dataset-bound---a single generalist teacher matches two dataset-specific specialists on both test sets: $-0.0018$ ($t=-0.12$) on NEU-DET and $-0.0024$ ($t=-0.10$) on GC10-DET at $10\%$ annotation. A $1.70$\,M trainable head therefore absorbs sixteen classes across two imaging geometries ($640\times640$ and $2048\times1000$) at no measurable cost.
+
+\hspace*{2em}Distilling that generalist teacher into one $16$-class student replicates the main result on the second dataset without a separate experiment (Table~\ref{tab:merged}). The transfer is of comparable magnitude on both domains, and the variance contraction reappears: on the NEU-DET classes the seed standard deviation falls from $0.0419$ to $0.0163$ ($F=6.63$, $p<0.05$).
+
+\begin{table}[h]
+\centering
+\caption{One generalist teacher, one 16-class student. $10\%$ annotation, 256 px, test mAP$_{50}$, $n=10$, paired.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccc}
+\toprule
+\textbf{Evaluated on} & \textbf{NEU-DET (6 cls)} & \textbf{GC10-DET (10 cls)} & \textbf{Merged (16 cls)} \\
+\midrule
+Student, from scratch & 0.3759 & 0.2519 & 0.2957 \\
+\textbf{Student + distillation} & \textbf{0.5384} & \textbf{0.3741} & \textbf{0.4334} \\
+Teacher & 0.5796 & 0.4348 & 0.4871 \\
+\midrule
+$\Delta$ (distillation) & $+0.1625$ & $+0.1223$ & $+0.1377$ \\
+$t$ & 10.48 & 16.87 & 20.70 \\
+Gap recovered & 79.8\% & 66.8\% & 71.9\% \\
+\bottomrule
+\end{tabular}}
+\label{tab:merged}
+\end{table}
+
+\hspace*{2em}The merged-corpus experiment above is run at $10\%$ annotation. Table~\ref{tab:mergedfull2} repeats it at full annotation, so that the cross-dataset line covers both ends of the budget. The direction is preserved on every partition, and the gain is larger on GC10-DET ($+0.0623$) than on NEU-DET ($+0.0329$), consistent with GC10-DET being the harder of the two. Two caveats bind this table: it is a \emph{single seed}, so no significance is claimed and it should be read as direction only; and the RT-DETR-l row is carried over from the NEU-DET protocol rather than trained on the merged corpus.
+
+\hspace*{2em}One comparison in that table is nonetheless worth isolating, because it is the deployment-relevant one. Against YOLOv8n at a comparable size, the distilled student wins on both domains ($+0.0558$ on NEU-DET, $+0.0396$ on GC10-DET), whereas the undistilled control wins only on NEU-DET ($+0.0229$) and \emph{loses} on GC10-DET ($-0.0227$). At sixteen classes across two imaging geometries, the student architecture alone is not sufficient to beat a well-tuned reference of the same size; distillation is what makes it so.
+
+\begin{table}[h]\centering
+\caption{Merged NEU-DET\,+\,GC10-DET at \emph{full} annotation (2\,856 images,
+16 classes), 256 px, 150 epochs, \textbf{single seed}. Each model is evaluated on
+three partitions: images from one domain only (under the 16-class label space,
+so absent classes are excluded from the mean) and the merged partition, which
+additionally exposes cross-domain false positives. Indicative only; no
+significance is claimed. $^{\dagger}$RT-DETR-l is trained and evaluated on NEU-DET alone at $640$\,px under the protocol of Table~\ref{tab:full}, not on the merged corpus; it is reproduced here as an external anchor for the NEU-DET column only and is \emph{not} protocol-matched to the other rows. The merged-corpus RT-DETR run is pending and its cells are marked TBD.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+ & \multicolumn{2}{c}{\textbf{NEU-DET part}} & \multicolumn{2}{c}{\textbf{GC10-DET part}} & \multicolumn{2}{c}{\textbf{Merged}} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+\textbf{Model} & mAP$_{50}$ & mAP$_{50:95}$ & mAP$_{50}$ & mAP$_{50:95}$ & mAP$_{50}$ & mAP$_{50:95}$ \\
+\midrule
+\multicolumn{7}{l}{\textit{Reference detectors}}\\
+YOLOv8n~\cite{yolov8} (scratch) & 0.6677 & 0.3512 & 0.5331 & 0.2575 & 0.5829 & 0.2923 \\
+RT-DETR-l~\cite{RT-DETR}$^{\dagger}$ & 0.6645 & 0.3675 & TBD & TBD & TBD & TBD \\
+\midrule
+\multicolumn{7}{l}{\textit{This work}}\\
+Teacher (frozen enc.) & \textbf{0.7454} & \textbf{0.4013} & \textbf{0.6174} & \textbf{0.2963} & \textbf{0.6652} & \textbf{0.3354} \\
+Student, from scratch & 0.6906 & 0.3589 & 0.5104 & 0.2404 & 0.5772 & 0.2843 \\
+\textbf{Student + distill.} & 0.7235 & 0.3988 & 0.5727 & 0.2845 & 0.6288 & 0.3269 \\
+\midrule
+$\Delta$ (distillation) & $+0.0329$ & $+0.0399$ & $+0.0623$ & $+0.0441$ & $+0.0516$ & $+0.0426$ \\
+\bottomrule
+\end{tabular}}
+\label{tab:mergedfull2}
+\end{table}
+
+\subsection{Ablation: Student Neck Selection}
+
+\hspace*{2em}The student neck was selected by a screen fixed in advance: sixty epochs at equal budget, one seed, no distillation, and a switch away from the smallest configuration only on a gain exceeding $0.02$. Table~\ref{tab:neck} reports it. The bidirectional neck at width $128$ clears the threshold with $+0.0418$ while width $96$ does not ($+0.0176$); width $96$ is in addition dominated, costing essentially the same throughput as width $128$ for $0.0242$ less accuracy.
+
+\hspace*{2em}We note explicitly that this screen confounds capacity with topology: the selected configuration has $2.1\times$ the parameters of the smallest. The claim supported by the data is that this accuracy/size operating point is preferable, not that the bidirectional topology is intrinsically superior for a small CNN backbone. Indeed the opposite direction has been observed on such backbones elsewhere in our ablations, which is why the selection was performed on the student rather than inherited from the teacher.
+
+\begin{table}[h]
+\centering
+\caption{Student neck screen. NEU-DET, 640 px, full annotation, 60 epochs, validation mAP$_{50}$, single seed.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Neck} & \textbf{mAP$_{50}$} & \textbf{Params} & \textbf{GFLOPs} & \textbf{FPS} & \textbf{$\Delta$} \\
+\midrule
+PANet w64 & 0.6373 & 1.72 M & 6.4 & \textbf{115.6} & --- \\
+BiFPN w96 & 0.6549 & 2.61 M & 10.5 & 80.0 & $+0.0176$ \\
+\textbf{BiFPN w128} & \textbf{0.6791} & 3.59 M & 15.3 & 79.4 & $\mathbf{+0.0418}$ \\
+\bottomrule
+\end{tabular}}
+\label{tab:neck}
+\end{table}
+
+\subsection{Why We Did Not Pursue the Architectural Axis}
+
+\hspace*{2em}The preceding results concern supervision. For completeness we summarize the evidence that the architectural axis on this benchmark is exhausted, since it is what motivated the change of direction.
+
+\hspace*{2em}\textbf{Modules.} Sixteen purpose-built modules were evaluated against pre-registered criteria, spanning trunk adaptation (full fine-tuning, in-trunk feature-wise modulation, per-channel domain calibration of frozen features, fusion of a second frozen prior), neck topology and width, head and assigner settings, loss functions, and a self-supervised photometric decomposition of the input. None cleared its threshold; full fine-tuning of the trunk was catastrophic ($0.3805$). A separate sweep of thirteen configurations at full annotation and $640$ px produced no result above $+0.02$, and stacking the individually most promising changes yielded $-0.0002$, indicating that selecting the top of a noisy table is selection on noise.
+
+\begin{table}[h]\centering
+\caption{Sixteen purpose-built modules, all null. NEU-DET, validation
+mAP$_{50}$, measured against the corresponding control. The pre-registered
+threshold was $+0.02$ throughout. Stacking the individually most promising
+changes (bottom row) is included because it is the natural response to a table
+of small positive numbers, and it does not work.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llrrc}
+\toprule
+\textbf{Family} & \textbf{Modification} & \textbf{Added params} & \textbf{$\Delta$} & \textbf{$n$} \\
+\midrule
+\multirow{5}{*}{Trunk}
+ & Full fine-tuning              & $+27$ M   & $-0.39$   & 3 \\
+ & In-trunk FiLM conditioning    & $+0.3$ M  & $-0.0175$ & 3 \\
+ & Frozen-feature domain calib.  & small     & $-0.0105$ & 3 \\
+ & Both of the above             & ---       & $-0.0191$ & 3 \\
+ & Second frozen prior (DINOv2)  & $+0.12$ M & $+0.0138$ ($t=1.22$) & 5 \\
+\midrule
+\multirow{3}{*}{Neck}
+ & FPN instead of PANet          & ---       & $+0.0130$ ($t=0.84$) & 5 \\
+ & Width $96$ / $64$             & ---       & $+0.008$ / $-0.010$ & 5 \\
+ & Extra P2 node (ours)          & ---       & $-0.0226$ & 2 \\
+\midrule
+\multirow{4}{*}{Head / assigner}
+ & One-to-one assignment         & ---       & $-0.0526$ & 1 \\
+ & \texttt{topk} $10\!\to\!20$   & ---       & $-0.005$  & 3 \\
+ & \texttt{reg\_max} $16\!\to\!24$ & ---     & $-0.010$  & 3 \\
+ & Deformable multi-scale bottleneck & $+0.2$ M & $-0.005$ & 2 \\
+\midrule
+\multirow{2}{*}{Loss / input}
+ & SIoU instead of CIoU          & ---       & $-0.134$  & 3 \\
+ & Photometric decomposition $I=A\!\cdot\!S$ & $+7\,265$ & $-0.0080$ & 2 \\
+\midrule
+Recipe & 13-configuration sweep, best & --- & $+0.0075$ & 2 \\
+\textbf{Stacked} & \textbf{4 best changes combined} & --- & $\mathbf{-0.0002}$ & 2 \\
+\bottomrule
+\end{tabular}}
+\label{tab:negative}
+\end{table}
+
+\hspace*{2em}\textbf{Ranking.} For the most diffuse class, replacing the confidence by the true IoU raises AP from $0.298$ to $0.895$, so the headroom lies in scoring rather than in box generation. Yet four feature families---per-box geometry, inter-candidate relations, cross-boundary appearance, and learned inside/ring/context representations---under both a linear model and gradient-boosted trees move the ranking AUC by at most $+0.002$ from $0.904$. The tree model performs \emph{worse} ($0.868$), excluding underfitting, while the same pipeline reaches $\rho=-0.38$ on the other five classes and exactly zero on the diffuse one. The evidence is absent rather than weakly encoded.
+
+\hspace*{2em}\textbf{Localization.} Anchoring detections to a common ground-truth box, the log-scale error correlates at $\rho=0.74$ across seeds. Varying the input resolution over a $1.7\times$ span---which changes object size in stride units while leaving the annotation unchanged---fails to decorrelate it ($\rho=0.71$ on NEU-DET, $0.76$ on GC10-DET, against a pre-registered threshold of $0.5$). The systematic component is therefore bound to the annotation, not to the network's stride geometry. Multi-scale test-time augmentation correspondingly reduces the error standard deviation by only $10$--$15\%$.
+
+\hspace*{2em}\textbf{Post-processing.} Geometry-conditioned rescoring fitted on validation is worth $+0.0045$ on NEU-DET and $+0.0011$ on GC10-DET. Per-class non-maximum-suppression thresholds gain on validation and reverse sign on test. At the operating point every class emits between $0.4$ and $1.1$ times the ground-truth box count, so no category over-fires.
+
+\begin{table}[h]\centering
+\caption{Three diagnostic probes, all bounding what the image affords rather
+than reporting a failed search. \textbf{(a)} Candidate ranking AUC for the most
+diffuse class: an oracle that replaces the score by the true IoU lifts AP from
+$0.298$ to $0.895$, yet no feature family moves the AUC beyond $0.906$, and the
+tree model is \emph{worse}, which excludes underfitting. \textbf{(b)} The
+systematic log-scale error fails to decorrelate across a $1.7\times$ span of
+input resolution, which changes object size in stride units while leaving the
+annotation untouched; pre-registered criterion $\rho_{\text{scale}}<0.5$, not
+met on either dataset. \textbf{(c)} Post-processing, fitted on validation and
+evaluated on test.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llcc}
+\toprule
+& \textbf{Quantity} & \textbf{NEU-DET} & \textbf{GC10-DET} \\
+\midrule
+\multirow{4}{*}{\textbf{(a)} Ranking}
+ & Per-box geometry, linear / trees & 0.904 / 0.868 & --- \\
+ & \quad + inter-candidate relations & 0.904 & --- \\
+ & \quad + cross-boundary appearance & 0.901 & --- \\
+ & \textbf{All four families combined} & \textbf{0.906} & --- \\
+\midrule
+\multirow{3}{*}{\textbf{(b)} Localization}
+ & $\sigma(\log w)$ & 0.1433 & 0.1594 \\
+ & $\rho_{\text{scale}}$ (448--768 px) & \textbf{0.706} & \textbf{0.757} \\
+ & $\rho_{\text{seed}}$ & 0.786 & 0.825 \\
+\midrule
+\multirow{4}{*}{\textbf{(c)} Post-proc.}
+ & Geometry-conditioned rescoring & $+0.0045$ & $+0.0011$ \\
+ & Per-class NMS threshold & $-0.0040$ (flips) & $+0.0020$ \\
+ & Operating-point bias ($F_1$) & $+0.0018$ & $+0.0098$ \\
+ & Pred./GT box ratio at operating pt. & $0.4$--$1.1\times$ & $0.4$--$1.0\times$ \\
+\bottomrule
+\end{tabular}}
+\label{tab:probes}
+\end{table}
+
+
+\section{Discussion and conclusion}
+
+\subsection{Two Falsified Pre-Registrations}
+\label{sec:falsified}
+
+\hspace*{2em}We registered, before running the low-annotation experiment, the prediction that the prediction term would be worth approximately zero. The reasoning was explicit: if the teacher's scores carry no ranking information a student cannot extract, and its boxes carry an annotation-bound systematic error, then pseudo-labels should not help. The term returned $+0.1028$ ($t=8.44$), the largest single effect in this work.
+
+\hspace*{2em}We then registered a narrower version for full supervision: with ground truth available for every image, pseudo-labels should be redundant. The term returned $+0.0299$ ($t=6.20$), while the relational term we expected to carry the transfer did not reach significance. The same prediction failed twice, in the same direction.
+
+\hspace*{2em}The error has a single shape. Both times we reasoned about the \emph{information content} of the teacher's output and ignored its \emph{optimization effect}. Our diagnostics bound what can be extracted from an image under full supervision; they say nothing about how much supervision a student possesses. The teacher's pseudo-labels are not additional ranking information but additional labelled images of approximately $0.60$ quality, and the student's deficit was never ranking ability but supervision coverage. Under full supervision the same logic applies differently: pseudo-labels are not redundant with ground truth because they are a dense, softened signal that regularizes a small student which sharp boxes alone overfit. Bounds on a ceiling are not bounds on a budget.
+
+\hspace*{2em}We report both failures in full because the mechanistic claim that survives is weaker than the one we set out to make. There is no evidence that the transferable component shifts with annotation budget; the prediction term dominates at $126$ labels and at $1{,}260$ alike, and only the increment of the combination over that term is common to both regimes.
+
+\hspace*{2em}Table~\ref{tab:prereg} lists every pre-registration made in this study together with its outcome, the two falsified predictions included. We report it in the body rather than in an appendix: the credibility of a table of small effects rests on the reader being able to see how many comparisons were declared in advance and how many of them failed.
+
+\begin{table}[h]\centering
+\caption{Every pre-registration in this study and its outcome, including the
+two that our own measurements falsified.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llc}
+\toprule
+\textbf{Pre-registration} & \textbf{Criterion} & \textbf{Outcome} \\
+\midrule
+Sixteen architectural modules & $\Delta>+0.02$ & all fail \\
+13-configuration recipe sweep & $\Delta>+0.02$ & all fail \\
+BiFPN neck (126 labels) & $\Delta>+0.02$ & \textbf{pass} ($+0.0367$, $t{=}3.75$) \\
+Scale error decorrelates with resolution & $\rho_{\text{scale}}<0.5$ & fail ($0.71$ / $0.76$) \\
+Distillation, low annotation (mean) & $\Delta>+0.045$ & \textbf{pass} \\
+Distillation, low annotation (variance) & $F$ significant & \textbf{pass} ($F{=}9.75$) \\
+Student neck screen & switch only if $\Delta>+0.02$ & \textbf{pass} (BiFPN w128) \\
+Merged-domain interaction $\Delta_{\text{frozen}}>\Delta_{\text{cnn}}$ & --- & fail, opposite signs \\
+\midrule
+\textbf{Prediction term $\approx0$ (126 labels)} & --- & \textbf{falsified}: $+0.1028$, $t{=}8.44$ \\
+\textbf{Prediction term $\approx0$ (full)} & --- & \textbf{falsified}: $+0.0299$, $t{=}6.20$ \\
+\bottomrule
+\end{tabular}}
+\label{tab:prereg}
+\end{table}
+
+\subsection{Limitations}
+
+\hspace*{2em}Several boundaries of the present study should be stated explicitly. \textbf{(i)} The student neck screen confounds capacity with topology, as noted in Sec.~\ref{sec:results}; an equal-capacity control was not run. \textbf{(ii)} The low-annotation and full-annotation experiments use different neck configurations, because the former predate the screen; contrasts are paired within each and valid there, but absolute values are not comparable across them. \textbf{(iii)} Seed counts are $n=10$ in the low-annotation regime and $n=3$ under full supervision; the variance contraction observed at $n=10$ has the same direction but does not reach significance at $n=3$ ($F=7.49$). \textbf{(iv)} The cross-dataset replication was performed at $10\%$ annotation; the fully-supervised result is NEU-DET only. \textbf{(v)} Reference baselines were calibrated on NEU-DET only, so the GC10-DET column has no external anchor. \textbf{(vi)} Distillation widens the validation--test gap from $0.0231$ to $0.0313$ while the teacher's remains at $0.0141$, since the pool is drawn from the training domain and the student inherits part of that specificity. \textbf{(vii)} Both datasets are steel surfaces; the annotation-bound conclusion may not transfer to domains with crisper object boundaries.
+
+\subsection{Conclusion}
+
+\hspace*{2em}On this benchmark the architecture is not the bottleneck, and the evidence for that is an upper bound rather than a failure of search: the ranking information the image affords is exhausted, the residual localization error is bound to the annotation rather than to the network, and post-processing is worth four thousandths of mAP. What remains available is supervision, and a frozen vision-foundation prior is an efficient instrument for acquiring it---worth roughly $3.2\times$ the annotation budget, and transferable into a detector small enough to deploy: $77\%$ of the teacher--student gap under $126$ labels, and a statistically indistinguishable margin under full supervision, at $3.59$\,M parameters and $15.3$ GFLOPs. That detector exceeds every reference we trained under the same protocol, and dominates an RT-DETR-l of $8.9\times$ its size on accuracy, memory and latency at once; against the YOLO references it buys accuracy at a stated $1.5\times$ throughput cost. The large model never leaves the laboratory; its role is to convert annotation budget into the accuracy of a model that does.
+
+\hspace*{2em}Two methodological observations generalize beyond steel inspection. First, on datasets of this size a validation-only protocol does not merely inflate results but reorders models, and the reordering systematically favours the high-capacity from-scratch designs the field continues to propose. Second, upper bounds on what an image contains are not upper bounds on what a learner requires; we registered that confusion as a prediction twice, and our own measurements refuted it both times.
+
+
+\bibliographystyle{IEEEtran} 
+\bibliography{references}
+\end{document}

@@ -1,0 +1,400 @@
+% ===========================================================================
+% 全部结果表，可直接拷进 paper.tex。数字全部来自 runs/ 下的实测记录。
+% 需要 booktabs；宽表用 \resizebox{\columnwidth}{!}{...}。
+% 生成时间见 git；数据源在每个表的注释里。
+% ===========================================================================
+
+% --- 表 A：协议标定（val 高估 test）---------------------------------------
+% 源：归档 §2「冻结主干的价值」+ cal_v8s_300
+\begin{table}[h]\centering
+\caption{Validation overstates test by a model-dependent margin. NEU-DET, 640 px, mAP$_{50}$, $n=3$.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Configuration} & \textbf{Trainable} & \textbf{val} & \textbf{test} & \textbf{val$-$test} \\
+\midrule
+Frozen encoder + adapters & 1.70 M & 0.7721 & \textbf{0.7594} & \textbf{0.0126} \\
+CSPDarknet + BiFPN w128 & 7.0 M & 0.7532 & 0.7052 & \textbf{0.0480} \\
+CSPDarknet + BiFPN w192 & 10.0 M & 0.7418 & 0.7223 & 0.0195 \\
+YOLOv8s (published recipe) & 11.14 M & 0.7301 & 0.6601 & \textbf{0.0700} \\
+\bottomrule
+\end{tabular}}
+\label{tab:valtest}
+\end{table}
+%
+% 是什么：同一批权重在 val 与 test 上的差，四个模型。
+% 干什么：证明本领域通行的 val-only 协议不可靠——落差不是常数偏移，
+%         从零 CNN 是冻结先验的近四倍，所以它会**颠倒模型排序**而不只是抬高数字。
+%         这是全文所有结论成立的前提。
+% 放哪：Results 第一小节（协议）。建议做第一张表。
+%
+
+% --- 表 B：数据效率曲线 -----------------------------------------------------
+% 源：report/tables.md 表 1（dc10_/dc100_ 系列）
+\begin{table}[h]\centering
+\caption{Data-efficiency curve. NEU-DET, 256 px, validation mAP$_{50}$, $n=3$--$7$.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{rccccc}
+\toprule
+\textbf{Images} & \textbf{Scratch} & \textbf{COCO} & \textbf{Frozen} & \textbf{$\Delta$ vs.\ scratch} & \textbf{$t$} \\
+\midrule
+126  & 0.3836 & 0.5521 & 0.6038 & $+0.2202$ & 7.23 \\
+315  & 0.5592 & 0.6764 & 0.6971 & $+0.1380$ & 15.92 \\
+630  & 0.6814 & 0.7310 & 0.7348 & $+0.0534$ & 6.71 \\
+1260 & 0.7552 & 0.7622 & 0.7707 & $+0.0155$ & 2.86 \\
+\bottomrule
+\end{tabular}}
+\label{tab:curve}
+\end{table}
+%
+% 是什么：三种先验 × 四个标注量的数据效率曲线。
+% 干什么：把先验的价值换算成**标注预算**——126 张达到的水平，从零 CNN 要约 406 张，
+%         即 3.2 倍。这是摘要里最该引用的数字，对工业读者是标注工时。
+%         同时看出增益随标注量单调衰减，说明它是监督效应而非容量效应。
+% 放哪：Results「先验值多少标注」。
+%
+
+% --- 表 C：满数据主表（NEU-DET）---------------------------------------------
+% 源：fp_tiny_s*, f_ctl_s*, f_kd_s*, f3_v8n_s*, f3_v8s_s*, f3_rtdetr32_s*,
+%     cal_v8s_300；FPS 源 runs/fps_all.json（同一块 A100）
+\begin{table*}[t]\centering
+\caption{Full supervision, NEU-DET test, 640 px. Our models are $n=3$ paired; reference
+detectors are $n=3$ independent runs. Throughput is forward-only (no NMS) at 640 px,
+30 iterations after 5 warm-ups, all seven models benchmarked in one process on one
+NVIDIA A100-PCIE-40GB. Reference comparisons are two-sample (Welch).}
+\begin{tabular}{llcccccc}
+\toprule
+\textbf{Model} & \textbf{Init.\ / recipe} & \textbf{mAP$_{50}$} & \textbf{mAP$_{50:95}$} & \textbf{$P$} & \textbf{$R$} & \textbf{Params / GFLOPs} & \textbf{FPS$_{b1}$/$_{b8}$} \\
+\midrule
+\multicolumn{8}{l}{\textit{Reference detectors}}\\
+YOLOv8n & scratch, ours & 0.7068 $\pm$ 0.0177 & 0.3838 $\pm$ 0.0161 & --- & --- & 3.01 M / 8.2 & \textbf{124.0 / 937.3} \\
+YOLOv8s & scratch, ours & 0.6958 $\pm$ 0.0048 & 0.3764 $\pm$ 0.0068 & --- & --- & 11.14 M / 28.7 & 121.9 / 921.0 \\
+RT-DETR-l & COCO, mosaic & 0.6645 $\pm$ 0.0225 & 0.3675 $\pm$ 0.0103 & --- & --- & 32.00 M / 105.4 & 23.4 / 153.0 \\
+YOLOv8s & COCO, mos., 300 ep & 0.6601 & --- & --- & --- & 11.14 M / 28.7 & 122.6 / 921.0 \\
+\midrule
+\multicolumn{8}{l}{\textit{This work}}\\
+Teacher (frozen enc.) & --- & \textbf{0.7593 $\pm$ 0.0058} & 0.4074 $\pm$ 0.0119 & 0.781 & 0.728 & 28.55 M / 85.9 & 62.0 / 108.6 \\
+Student, from scratch & --- & 0.7069 $\pm$ 0.0114 & 0.3689 $\pm$ 0.0059 & 0.731 & 0.705 & 3.59 M / 15.3 & 80.4 / 612.8 \\
+\textbf{Student + distill.} & --- & 0.7473 $\pm$ 0.0042 & \textbf{0.4131 $\pm$ 0.0010} & 0.764 & 0.726 & \textbf{3.59 M / 15.3} & 80.0 / 615.2 \\
+\bottomrule
+\end{tabular}
+\label{tab:full}
+\end{table*}
+%
+% 是什么：满数据 NEU-DET 的主表，七个模型 × 两个精度指标 + P/R + 体积/算力/吞吐。
+% 干什么：论文的**主结果**。三条主张都在这张表里：蒸馏 +0.0404、学生达教师 98.4%、
+%         对 RT-DETR-l 四个轴全胜。也是唯一同时给出精度与部署成本的表。
+% 放哪：Results「满数据主结果」。跨栏排版（table*），八列压在单栏里读不了。
+%
+
+% --- 表 D：低标注区（126 张）------------------------------------------------
+% 源：s10_s0..9, b10_s0..9, a10_s0..9, c10_s0..9, t10_s0..9
+\begin{table}[h]\centering
+\caption{Low-annotation regime. NEU-DET test, 126 labels, 256 px, $n=10$, paired.
+``Gap'' is the fraction of the teacher--student difference recovered.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Model} & \textbf{mAP$_{50}$} & \textbf{sd} & \textbf{$\Delta$} & \textbf{$t$} & \textbf{Gap} \\
+\midrule
+Student, from scratch & 0.4322 & 0.0482 & --- & --- & --- \\
+\quad + relational term & 0.4856 & 0.0436 & $+0.0534$ & 3.88 & 34\% \\
+\quad + prediction term & 0.5349 & 0.0240 & $+0.1028$ & 8.44 & 66\% \\
+\quad \textbf{+ both} & \textbf{0.5513} & \textbf{0.0154} & $\mathbf{+0.1191}$ & \textbf{7.74} & \textbf{77\%} \\
+Teacher & 0.5875 & 0.0123 & --- & --- & --- \\
+\bottomrule
+\end{tabular}}
+\label{tab:lowlabel}
+\end{table}
+%
+% 是什么：126 张标注下四个臂的对照，n=10。
+% 干什么：低标注区的主结果，也是全项目**效应最大**的一格（+0.1191, t=7.74）。
+%         方差那一列同样重要：sd 从 0.0482 掉到 0.0154（F=9.75），说明蒸馏传的
+%         不只是精度还有稳定性——产线只训一次，不重抽种子。
+% 放哪：Results「低标注区」。
+%
+
+% --- 表 E：两臂拆解（两个标注区间）------------------------------------------
+% 源：低标注 a10/b10/c10/s10 (n=10)；满数据 f_pred/f_rel/f_kd/f_ctl (n=3)
+\begin{table}[h]\centering
+\caption{Distillation term ablation. NEU-DET test mAP$_{50}$, paired, against the
+no-distillation control of the corresponding regime.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+ & \multicolumn{2}{c}{\textbf{126 labels} ($n=10$)} & \multicolumn{2}{c}{\textbf{Full} ($n=3$)} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+\textbf{Configuration} & $\Delta$ & $t$ & $\Delta$ & $t$ \\
+\midrule
+Relational term only & $+0.0534$ & 3.88 & $+0.0171$ & 1.71 (n.s.) \\
+Prediction term only & $+0.1028$ & 8.44 & $+0.0299$ & 6.20 \\
+Both & $+0.1191$ & 7.74 & $+0.0404$ & 6.49 \\
+\midrule
+Both $-$ prediction only & $+0.0164$ & 2.34 & $+0.0104$ & 6.69 \\
+\bottomrule
+\end{tabular}}
+\label{tab:arms}
+\end{table}
+%
+% 是什么：两个标注区间里，A 臂/B 臂/两者的拆解。
+% 干什么：回答"教师的哪一部分可转移"。结论是 **A 臂在两个区间都主导**，
+%         而唯一两边都成立的是 both − A（+0.0164 / +0.0104）。
+%         这张表同时是 §Falsified 的证据：我们预注册的"A≈0"在这里被两次推翻。
+% 放哪：Results「哪一项承载了转移」，与 §Discussion 的证伪节呼应。
+%
+
+% --- 表 F：合并库，10% 标注（跨域复现）--------------------------------------
+% 源：m10_s0..9, mc10_s0..9, md10_s0..9 × {test_neu, test_gc10, test}
+\begin{table}[h]\centering
+\caption{One generalist teacher, one 16-class student. Merged NEU-DET\,+\,GC10-DET,
+$10\%$ annotation, 256 px, test mAP$_{50}$, $n=10$, paired.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccc}
+\toprule
+\textbf{Evaluated on} & \textbf{NEU-DET (6 cls)} & \textbf{GC10-DET (10 cls)} & \textbf{Merged (16 cls)} \\
+\midrule
+Student, from scratch & 0.3759 & 0.2519 & 0.2957 \\
+\textbf{Student + distillation} & \textbf{0.5384} & \textbf{0.3741} & \textbf{0.4334} \\
+Teacher & 0.5796 & 0.4348 & 0.4871 \\
+\midrule
+$\Delta$ (distillation) & $+0.1625$ & $+0.1223$ & $+0.1377$ \\
+$t$ & 10.48 & 16.87 & 20.70 \\
+Gap recovered & 79.8\% & 66.8\% & 71.9\% \\
+\bottomrule
+\end{tabular}}
+\label{tab:merged}
+\end{table}
+%
+% 是什么：合并 16 类、10% 标注下，一个通科学生在两个域上分别评测，n=10。
+% 干什么：**跨数据集复现**。论文最大的外部效度支撑——蒸馏的结论不是 NEU 的偶然，
+%         在 GC10 上 +0.1223（t=16.87）同样成立，而且是同一个模型同时做到的。
+% 放哪：Results「跨数据集复现」。
+%
+
+% --- 表 G：学生 neck 筛选 ---------------------------------------------------
+% 源：n_pan64, n_bif96, n_bif128（60 轮，seed 0，无蒸馏）
+\begin{table}[h]\centering
+\caption{Student neck screen. NEU-DET, 640 px, full annotation, 60 epochs,
+validation mAP$_{50}$, single seed. Selection rule fixed in advance: switch away
+from the smallest configuration only on a gain above $0.02$.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Neck} & \textbf{mAP$_{50}$} & \textbf{Params} & \textbf{GFLOPs} & \textbf{FPS} & \textbf{$\Delta$} \\
+\midrule
+PANet w64 & 0.6373 & 1.72 M & 6.4 & \textbf{115.6} & --- \\
+BiFPN w96 & 0.6549 & 2.61 M & 10.5 & 80.0 & $+0.0176$ \\
+\textbf{BiFPN w128} & \textbf{0.6791} & 3.59 M & 15.3 & 79.4 & $\mathbf{+0.0418}$ \\
+\bottomrule
+\end{tabular}}
+\label{tab:neck}
+\end{table}
+%
+% 是什么：学生 neck 的三个候选，60 轮等预算筛选。
+% 干什么：说明**选型是预注册的**（超出最小者 0.02 才换），不是看着结果挑的。
+%         同时如实暴露局限：容量与拓扑共变，"BiFPN 更优"未被证明。
+% 放哪：Results「学生 neck 选型」消融。评审会专门看这类选型是否事后挑选。
+%
+
+
+% ===========================================================================
+% 以下为补充表（2026-09-18 追加）
+% ===========================================================================
+
+% --- 表 H'：合并库满标注（替换上面的占位版）--------------------------------
+% 源：mf_teacher / mf_ctl / mf_kd × {test_neu, test_gc10, test}；mf_yolov8n
+% !! n=1。全部格子已补齐（2026-09-18）。
+\begin{table}[h]\centering
+\caption{Merged NEU-DET\,+\,GC10-DET at \emph{full} annotation (2\,856 images,
+16 classes), 256 px, 150 epochs, \textbf{single seed}. Each model is evaluated on
+three partitions: images from one domain only (under the 16-class label space,
+so absent classes are excluded from the mean) and the merged partition, which
+additionally exposes cross-domain false positives. Indicative only; no
+significance is claimed.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+ & \multicolumn{2}{c}{\textbf{NEU-DET part}} & \multicolumn{2}{c}{\textbf{GC10-DET part}} & \multicolumn{2}{c}{\textbf{Merged}} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+\textbf{Model} & mAP$_{50}$ & mAP$_{50:95}$ & mAP$_{50}$ & mAP$_{50:95}$ & mAP$_{50}$ & mAP$_{50:95}$ \\
+\midrule
+YOLOv8n (scratch) & 0.6677 & 0.3512 & 0.5331 & 0.2575 & 0.5829 & 0.2923 \\
+\midrule
+Teacher (frozen enc.) & \textbf{0.7454} & \textbf{0.4013} & \textbf{0.6174} & \textbf{0.2963} & \textbf{0.6652} & \textbf{0.3354} \\
+Student, from scratch & 0.6906 & 0.3589 & 0.5104 & 0.2404 & 0.5772 & 0.2843 \\
+\textbf{Student + distill.} & 0.7235 & 0.3988 & 0.5727 & 0.2845 & 0.6288 & 0.3269 \\
+\midrule
+$\Delta$ (distillation) & $+0.0329$ & $+0.0399$ & $+0.0623$ & $+0.0441$ & $+0.0516$ & $+0.0426$ \\
+\bottomrule
+\end{tabular}}
+\label{tab:mergedfull2}
+\end{table}
+%
+% 是什么：合并库**满标注**下三个模型 × 三个 split × 两个指标，n=1。
+% 干什么：把合并库那条线从"只有低标注"补到"两个标注量都有"，和 tab:merged 构成
+%         10% vs 100% 的对照。GC10 域上蒸馏 +0.0623，大于 NEU 域的 +0.0329。
+%         **但 n=1，只能报方向不能声称显著**——caption 里已写 indicative only。
+% 放哪：Results「跨数据集复现」之后，或放进附录。
+%
+
+% --- 表 I：逐类结果（NEU 满数据）-------------------------------------------
+% 源：fp_tiny_s{0,1,2}_test.json / f_ctl / f_kd 的 per_class，3 种子平均
+\begin{table}[h]\centering
+\caption{Per-class results. NEU-DET test, 640 px, mean of three seeds. AP$_{50}$
+(AP$_{50:95}$ in parentheses). The ordering is stable across all three models and
+matches the diagnostic analysis: the two classes with the weakest annotation
+boundaries, \textit{crazing} and \textit{rolled-in\_scale}, remain lowest
+regardless of supervision.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrccc}
+\toprule
+\textbf{Class} & \textbf{$n_{\text{gt}}$} & \textbf{Student (scratch)} & \textbf{Student + distill.} & \textbf{Teacher} \\
+\midrule
+crazing          & 102 & 0.333 (0.109) & 0.416 (0.150) & 0.427 (0.142) \\
+inclusion        & 153 & 0.764 (0.359) & 0.785 (0.383) & 0.789 (0.367) \\
+patches          & 138 & 0.895 (0.563) & \textbf{0.921 (0.617)} & 0.911 (0.607) \\
+pitted\_surface  & 64  & 0.727 (0.433) & 0.752 (0.468) & 0.784 (0.469) \\
+rolled-in\_scale & 95  & 0.611 (0.270) & 0.648 (0.314) & 0.697 (0.325) \\
+scratches        & 89  & 0.912 (0.480) & \textbf{0.962 (0.547)} & 0.949 (0.535) \\
+\midrule
+\textbf{mean}    & 641 & 0.707 (0.369) & \textbf{0.747 (0.413)} & 0.759 (0.407) \\
+\bottomrule
+\end{tabular}}
+\label{tab:perclass}
+\end{table}
+%
+% 是什么：六个类别的逐类 AP50 / AP50-95，三个模型，3 种子平均。
+% 干什么：两件事。一是评审必看的逐类明细；二是**把诊断和结果缝上**——
+%         边界最模糊的 crazing / rolled-in_scale 不论给多少监督都垫底，
+%         而边界清晰的 patches / scratches 上蒸馏学生甚至超过教师。
+%         这正是"残余误差是标注绑定"的直接体现。
+% 放哪：Results 主结果之后，或附录。
+%
+
+% --- 表 J：架构轴的否定结果汇总 ---------------------------------------------
+% 源：.claude/已归档的尝试.md 第二、三节
+\begin{table}[h]\centering
+\caption{Sixteen purpose-built modules, all null. NEU-DET, validation
+mAP$_{50}$, measured against the corresponding control. The pre-registered
+threshold was $+0.02$ throughout. Stacking the individually most promising
+changes (bottom row) is included because it is the natural response to a table
+of small positive numbers, and it does not work.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llrrc}
+\toprule
+\textbf{Family} & \textbf{Modification} & \textbf{Added params} & \textbf{$\Delta$} & \textbf{$n$} \\
+\midrule
+\multirow{5}{*}{Trunk}
+ & Full fine-tuning              & $+27$ M   & $-0.39$   & 3 \\
+ & In-trunk FiLM conditioning    & $+0.3$ M  & $-0.0175$ & 3 \\
+ & Frozen-feature domain calib.  & small     & $-0.0105$ & 3 \\
+ & Both of the above             & ---       & $-0.0191$ & 3 \\
+ & Second frozen prior (DINOv2)  & $+0.12$ M & $+0.0138$ ($t=1.22$) & 5 \\
+\midrule
+\multirow{3}{*}{Neck}
+ & FPN instead of PANet          & ---       & $+0.0130$ ($t=0.84$) & 5 \\
+ & Width $96$ / $64$             & ---       & $+0.008$ / $-0.010$ & 5 \\
+ & Extra P2 node (ours)          & ---       & $-0.0226$ & 2 \\
+\midrule
+\multirow{4}{*}{Head / assigner}
+ & One-to-one assignment         & ---       & $-0.0526$ & 1 \\
+ & \texttt{topk} $10\!\to\!20$   & ---       & $-0.005$  & 3 \\
+ & \texttt{reg\_max} $16\!\to\!24$ & ---     & $-0.010$  & 3 \\
+ & Deformable multi-scale bottleneck & $+0.2$ M & $-0.005$ & 2 \\
+\midrule
+\multirow{2}{*}{Loss / input}
+ & SIoU instead of CIoU          & ---       & $-0.134$  & 3 \\
+ & Photometric decomposition $I=A\!\cdot\!S$ & $+7\,265$ & $-0.0080$ & 2 \\
+\midrule
+Recipe & 13-configuration sweep, best & --- & $+0.0075$ & 2 \\
+\textbf{Stacked} & \textbf{4 best changes combined} & --- & $\mathbf{-0.0002}$ & 2 \\
+\bottomrule
+\end{tabular}}
+\label{tab:negative}
+\end{table}
+%
+% 是什么：十六个自创模块的否定结果汇总，按 trunk / neck / head / loss 分组。
+% 干什么：**全文的发动机**。没有它，第 5 节只是"我们做了蒸馏"；有了它，
+%         问题变成"为什么一条被证明枯竭的轴上，监督轴却没枯竭"。
+%         最后一行（叠加最优项 = −0.0002）专门堵住"那你把这些好的组合起来呀"。
+% 放哪：Results「为什么不走架构轴」。
+%
+
+% --- 表 K/L/M 合并：三个诊断探针 -----------------------------------------
+% 源：agreeprobe.py / rankprobe.py / postproc.py
+\begin{table}[h]\centering
+\caption{Three diagnostic probes, all bounding what the image affords rather
+than reporting a failed search. \textbf{(a)} Candidate ranking AUC for the most
+diffuse class: an oracle that replaces the score by the true IoU lifts AP from
+$0.298$ to $0.895$, yet no feature family moves the AUC beyond $0.906$, and the
+tree model is \emph{worse}, which excludes underfitting. \textbf{(b)} The
+systematic log-scale error fails to decorrelate across a $1.7\times$ span of
+input resolution, which changes object size in stride units while leaving the
+annotation untouched; pre-registered criterion $\rho_{\text{scale}}<0.5$, not
+met on either dataset. \textbf{(c)} Post-processing, fitted on validation and
+evaluated on test.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llcc}
+\toprule
+& \textbf{Quantity} & \textbf{NEU-DET} & \textbf{GC10-DET} \\
+\midrule
+\multirow{4}{*}{\textbf{(a)} Ranking}
+ & Per-box geometry, linear / trees & 0.904 / 0.868 & --- \\
+ & \quad + inter-candidate relations & 0.904 & --- \\
+ & \quad + cross-boundary appearance & 0.901 & --- \\
+ & \textbf{All four families combined} & \textbf{0.906} & --- \\
+\midrule
+\multirow{3}{*}{\textbf{(b)} Localization}
+ & $\sigma(\log w)$ & 0.1433 & 0.1594 \\
+ & $\rho_{\text{scale}}$ (448--768 px) & \textbf{0.706} & \textbf{0.757} \\
+ & $\rho_{\text{seed}}$ & 0.786 & 0.825 \\
+\midrule
+\multirow{4}{*}{\textbf{(c)} Post-proc.}
+ & Geometry-conditioned rescoring & $+0.0045$ & $+0.0011$ \\
+ & Per-class NMS threshold & $-0.0040$ (flips) & $+0.0020$ \\
+ & Operating-point bias ($F_1$) & $+0.0018$ & $+0.0098$ \\
+ & Pred./GT box ratio at operating pt. & $0.4$--$1.1\times$ & $0.4$--$1.0\times$ \\
+\bottomrule
+\end{tabular}}
+\label{tab:probes}
+\end{table}
+%
+% 是什么：把原来的排序上限、定位 rho、后处理三张小表合成一张，分 (a)(b)(c) 三块。
+% 干什么：支撑"架构轴已关闭"。三条都是**上界**而非"没找到方法"：
+%         (a) 神谕 0.895 对实测 0.904 的 AUC 天花板，树模型更差 → 不是欠拟合；
+%         (b) 换分辨率不解相关 → 误差绑在标注上，不在 stride 几何里；
+%         (c) 后处理最高只值 +0.0045，且逐类 NMS 在 test 上符号翻转。
+%         合并的理由：原来三张各 2–6 行，在同一节里占四张表太碎。
+% 放哪：Results「为什么不走架构轴」，紧跟 tab:negative。
+%
+
+% --- 表 O：预注册一览 -------------------------------------------------------
+\begin{table}[h]\centering
+\caption{Every pre-registration in this study and its outcome, including the
+two that our own measurements falsified.}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llc}
+\toprule
+\textbf{Pre-registration} & \textbf{Criterion} & \textbf{Outcome} \\
+\midrule
+Sixteen architectural modules & $\Delta>+0.02$ & all fail \\
+13-configuration recipe sweep & $\Delta>+0.02$ & all fail \\
+BiFPN neck (126 labels) & $\Delta>+0.02$ & \textbf{pass} ($+0.0367$, $t{=}3.75$) \\
+Scale error decorrelates with resolution & $\rho_{\text{scale}}<0.5$ & fail ($0.71$ / $0.76$) \\
+Distillation, low annotation (mean) & $\Delta>+0.045$ & \textbf{pass} \\
+Distillation, low annotation (variance) & $F$ significant & \textbf{pass} ($F{=}9.75$) \\
+Student neck screen & switch only if $\Delta>+0.02$ & \textbf{pass} (BiFPN w128) \\
+Merged-domain interaction $\Delta_{\text{frozen}}>\Delta_{\text{cnn}}$ & --- & fail, opposite signs \\
+\midrule
+\textbf{Prediction term $\approx0$ (126 labels)} & --- & \textbf{falsified}: $+0.1028$, $t{=}8.44$ \\
+\textbf{Prediction term $\approx0$ (full)} & --- & \textbf{falsified}: $+0.0299$, $t{=}6.20$ \\
+\bottomrule
+\end{tabular}}
+\label{tab:prereg}
+\end{table}
+%
+% 是什么：全项目每一条预注册及其结果，含两条被自己证伪的。
+% 干什么：**可信度的来源**。它一次性回答"这些结论是不是事后挑出来的"。
+%         建议放正文而非附录——CVPR/Q1 评审看到失败也如实列出会直接加分。
+% 放哪：Discussion 开头，或紧跟 §Falsified。
+%

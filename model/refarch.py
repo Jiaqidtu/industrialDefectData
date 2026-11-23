@@ -12,6 +12,7 @@ our optimiser, which splits the remaining search space in half:
 
 from typing import Dict, List, Optional
 
+import os
 import torch
 import torch.nn as nn
 
@@ -61,6 +62,24 @@ class RefArchModel(nn.Module):
             raise SystemExit(f"--backbone ultra 需要 ultralytics: {e}")
 
         self.det = DetectionModel(cfg=arch, nc=self.nc, verbose=False)
+        # COCO initialisation, so that the ultralytics arm can stand in for a
+        # published YOLO-based detector rather than for a from-scratch one.
+        # Their heads have 80 classes against our 6, so the mismatched tensors
+        # are dropped and reported instead of silently skipped.
+        coco = cfg.get("coco_pretrained")
+        if coco:
+            if not os.path.exists(coco):
+                raise FileNotFoundError(f"COCO weights not found: {coco}")
+            ck = torch.load(coco, map_location="cpu", weights_only=False)
+            src = ck["model"].state_dict() if hasattr(ck.get("model"), "state_dict") \
+                else ck.get("state_dict", ck)
+            own = self.det.state_dict()
+            take = {k: v.float() for k, v in src.items()
+                    if k in own and own[k].shape == v.shape}
+            self.det.load_state_dict(take, strict=False)
+            print(f"[ultra] COCO 初始化 {len(take)}/{len(own)} 个张量来自 "
+                  f"{os.path.basename(coco)}"
+                  + ("（其余为类别数不同的检测头）" if len(take) < len(own) else ""))
         detect = self.det.model[-1]
         strides = [int(s) for s in detect.stride]
         self.head = RefHeadShim(self.nc, int(detect.reg_max), strides)

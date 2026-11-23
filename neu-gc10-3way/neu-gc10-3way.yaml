@@ -1,0 +1,25 @@
+# NEU-DET + GC10-DET 合并，16 类
+path: /zhome/9e/5/158608/industrialDefectData/neu-gc10-3way
+train: train/images
+val: val/images
+test: test/images
+test_neu: /zhome/9e/5/158608/industrialDefectData/neu-gc10-3way/test_neu/images      # 只含 NEU 图，16 类标签空间（ultralytics 需显式登记）
+test_gc10: /zhome/9e/5/158608/industrialDefectData/neu-gc10-3way/test_gc10/images    # 只含 GC10 图
+nc: 16
+names:
+  0: crazing
+  1: inclusion
+  2: patches
+  3: pitted_surface
+  4: rolled-in_scale
+  5: scratches
+  6: punching_hole
+  7: weld_line
+  8: crescent_gap
+  9: water_spot
+  10: oil_spot
+  11: silk_spot
+  12: gc10_inclusion
+  13: rolled_pit
+  14: crease
+  15: waist_folding

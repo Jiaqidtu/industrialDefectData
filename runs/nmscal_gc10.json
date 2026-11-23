@@ -1,0 +1,22 @@
+{
+  "thr": {
+    "punching_hole": 0.15,
+    "weld_line": 0.2,
+    "crescent_gap": 0.15,
+    "water_spot": 0.15,
+    "oil_spot": 0.5,
+    "silk_spot": 0.5,
+    "inclusion": 0.5,
+    "rolled_pit": 0.45,
+    "crease": 0.55,
+    "waist_folding": 0.15
+  },
+  "base": {
+    "mAP50": 0.6554503264095649,
+    "mAP50-95": 0.31128480910387973
+  },
+  "tuned": {
+    "mAP50": 0.6574120481024904,
+    "mAP50-95": 0.3151017778436792
+  }
+}

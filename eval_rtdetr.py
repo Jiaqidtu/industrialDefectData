@@ -14,16 +14,24 @@ ap.add_argument("--data", default="neu-det-3way/neu-det-3way.yaml")
 ap.add_argument("--split", default="test")
 ap.add_argument("--imgsz", type=int, default=640)
 a = ap.parse_args()
-
 from ultralytics import RTDETR, YOLO
 sd = torch.load(a.weights, map_location="cpu", weights_only=False)
-bad = [n for n, p in sd["model"].state_dict().items() if not torch.isfinite(p).all()]
+# ultralytics 8.4 的中途 checkpoint 把 "model" 存成 None，权重在 "ema" 里
+# （trainer.py: "resume and final checkpoints derive from EMA"）；训练结束时
+# strip_optimizer 才把 ema 挪回 model。两种都要能评。
+net = sd.get("model") or sd.get("ema")
+if net is None:
+    sys.exit(f"{a.weights} 里既没有 model 也没有 ema")
+if sd.get("model") is None:
+    print(f"[note] {a.weights} 是中途 checkpoint，用 EMA 权重评测"
+          f"（epoch {sd.get('epoch', '?')}）")
+bad = [n for n, p in net.state_dict().items() if not torch.isfinite(p).all()]
 print(f"[check] {len(bad)} non-finite tensors in {a.weights}")
 if bad:
     print("        first few:", bad[:5])
     sys.exit(f"{a.weights} 已被 NaN 污染，不能用于评分")
 
-name = os.path.basename(str(sd["model"].yaml.get("yaml_file", "")) or a.weights)
+name = os.path.basename(str(net.yaml.get("yaml_file", "")) or a.weights)
 is_rtdetr = "rtdetr" in name.lower() or "rtdetr" in a.weights.lower()
 m = (RTDETR if is_rtdetr else YOLO)(a.weights)
 r = m.val(data=a.data, split=a.split, imgsz=a.imgsz, batch=16, workers=2,

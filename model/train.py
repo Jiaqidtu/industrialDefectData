@@ -155,6 +155,8 @@ def train(cfg: Dict, args) -> Dict:
                                     shuffle=True, workers=args.workers,
                                     mosaic=args.mosaic, scale=args.scale,
                                     translate=args.translate, limit=args.limit,
+                                    frac=args.train_frac,
+                                    frac_seed=args.seed,
                                     hflip=args.hflip, vflip=args.vflip,
                                     rot90=args.rot90, brightness=args.brightness,
                                     affine_scale=args.affine_scale,
@@ -166,6 +168,9 @@ def train(cfg: Dict, args) -> Dict:
                                   shuffle=False, workers=args.workers,
                                   limit=args.limit)
     print(f"[data] train={len(train_loader.dataset)} val={len(val_loader.dataset)}")
+
+    from model_v5.distill import build as _build_distiller
+    distiller = _build_distiller(args, names, device)
 
     opt = build_optimizer(model, args.lr, args.weight_decay, args.adapter_lr_mult)
     steps_per_epoch = len(train_loader)
@@ -203,6 +208,7 @@ def train(cfg: Dict, args) -> Dict:
                 batch_size=args.batch_size, augment=not args.no_aug,
                 shuffle=True, workers=args.workers,
                 mosaic=0.0, scale=0.0, translate=0.0, limit=args.limit,
+                frac=args.train_frac, frac_seed=args.seed,
                 hflip=args.hflip, vflip=args.vflip,
                 rot90=args.rot90, brightness=args.brightness,
                 affine_scale=args.affine_scale,
@@ -211,8 +217,10 @@ def train(cfg: Dict, args) -> Dict:
             print(f"[data] mosaic disabled for the final {args.close_mosaic} epochs")
         t0 = time.time()
         agg = {"box": 0.0, "cls": 0.0, "dfl": 0.0, "obj": 0.0, "total": 0.0}
-        if cfg["backbone"].get("type") == "freqdual":
+        if cfg["backbone"].get("type") in ("freqdual", "photo"):
             agg["aux"] = 0.0
+        if distiller is not None:
+            agg.update({k: 0.0 for k in distiller.KEYS})
         pos = {}
         for imgs, targets, _ in train_loader:
             step += 1
@@ -222,8 +230,16 @@ def train(cfg: Dict, args) -> Dict:
 
             imgs = imgs.to(device, non_blocking=True)
             with torch.amp.autocast("cuda", enabled=scaler.is_enabled()):
-                loss, items = model(imgs, targets)
-                aux = getattr(model.backbone, "aux_loss", None)
+                if distiller is None:
+                    loss, items = model(imgs, targets)
+                else:
+                    loss, items = distiller(model, imgs, targets)
+                # not every architecture has a backbone attribute: the
+                # ultralytics reference model (--backbone ultra) is a single
+                # DetectionModel, and this line assumed otherwise for as long
+                # as that path went unused
+                bb = getattr(model, "backbone", None)
+                aux = getattr(bb, "aux_loss", None) if bb is not None else None
                 if aux is not None:
                     a = aux(targets, imgs.shape[0])
                     loss = loss + a
@@ -248,6 +264,9 @@ def train(cfg: Dict, args) -> Dict:
                 f"obj {agg['obj']:.3f}  ({time.time() - t0:.1f}s)")
         if "aux" in agg:
             line += f"  aux {agg['aux']:.3f}"
+        for _k in ("dpred", "drel"):
+            if _k in agg:
+                line += f"  {_k} {agg[_k]:.3f}"
         if pos:
             n = max(steps_per_epoch, 1)
             line += "  pos/" + " ".join(
@@ -320,6 +339,13 @@ def build_cfg_from_args(args) -> Dict:
                   "adapter_ratio": args.adapter_ratio,
                   "adapter_type": args.adapter_type,
                   "adapter_kernel": args.adapter_kernel,
+                  "adapter_share": args.adapter_share,
+                  "xadapter": args.xadapter,
+                  "domcal": args.domcal,
+                  "ctx_width": args.ctx_width,
+                  "dino_variant": args.dino_variant,
+                  "fuse_dim": args.fuse_dim,
+                  "fuse_levels": parse_stages(args.fuse_levels),
                   "unfreeze_stages": parse_stages(args.unfreeze_stages),
                   "freeze_trunk": not args.unfreeze_trunk,
                   "train_norm": args.train_norm,
@@ -336,18 +362,46 @@ def build_cfg_from_args(args) -> Dict:
                   "fusion": args.fusion,
                   "log_radial": args.log_radial,
                   "mps_bond": args.mps_bond,
+                  "stat_mode": args.stat_mode,
+                  "stat_win": args.stat_win,
+                  "stat_proj": args.stat_proj,
+                  "stat_corr": args.stat_corr,
                   "coco_pretrained": args.coco_pretrained,
                   "imgsz": args.imgsz,
                   "freq_width": args.freq_width,
                   "n_radial": args.freq_radial,
                   "n_orient": args.freq_orient,
-                  "aux_cls_weight": args.aux_cls_weight},
+                  "aux_cls_weight": args.aux_cls_weight,
+                  "pack": args.pack,
+                  "photo_width": args.photo_width,
+                  "log_s_range": args.log_s_range,
+                  "w_smooth": args.w_smooth,
+                  "w_sparse": args.w_sparse,
+                  "w_relight": args.w_relight,
+                  "w_scale": args.w_scale,
+                  "relight_cells": args.relight_cells,
+                  "relight_strength": args.relight_strength},
         arch=args.ultra_arch,
-        neck={"name": args.neck, "width": args.neck_width, "depth": args.neck_depth},
+        coco_pretrained=args.coco_pretrained,
+        neck={"name": args.neck, "width": args.neck_width,
+              "depth": args.neck_depth, "repeats": args.neck_repeats,
+              "learn_weights": args.neck_weights,
+              "level_skip": args.level_skip, "p2_node": args.p2_node,
+              "fine_repeats": args.neck_repeats_fine,
+              "lad": args.lad, "lad_k": args.lad_k,
+              "lad_dilation": args.lad_dilation, "lad_steps": args.lad_steps,
+              "lad_extent": args.lad_extent},
         head={"reg_max": args.reg_max, "use_obj": args.use_obj},
-        loss={"iou_type": args.iou_type,
+        loss={"topk": args.topk,
+              "iou_type": args.iou_type,
               "size_aware_assign": args.size_aware_assign,
-              "size_tol": args.size_tol},
+              "size_tol": args.size_tol,
+              "pia": args.pia,
+              "pia_gap": args.pia_gap,
+              "pia_slack": args.pia_slack,
+              "pia_cov_w": args.pia_cov_w,
+              "pia_classes": (None if not args.pia_classes else
+                              [int(v) for v in args.pia_classes.split(",")])},
     )
 
 
@@ -359,8 +413,8 @@ def get_parser():
     ap.add_argument("--cfg", default=None, help="yaml config, see model/configs")
     # architecture
     ap.add_argument("--backbone", default="hiera",
-                    choices=["hiera", "cnn", "ultra", "freqdual",
-                             "freqhiera"],
+                    choices=["hiera", "photo", "hierax", "dual", "cnn", "ultra",
+                             "freqdual", "freqhiera"],
                     help="cnn = CSPDarknet control group; ultra = ultralytics' "
                          "YOLOv8 network in our training loop (bisection)")
     ap.add_argument("--ultra-arch", default="yolov8n.yaml")
@@ -395,6 +449,64 @@ def get_parser():
     ap.add_argument("--band-routing", action="store_true",
                     help="one attention weight per band instead of one scalar "
                          "for the whole spectral path")
+    ap.add_argument("--topk", type=int, default=10,
+                    help="TAL positives per assignment unit.  Under PIA the "
+                         "unit is the cluster, not the box, so a field cut "
+                         "into three boxes goes from ~30 positives to ~10 -- "
+                         "that is the partition dependence being removed, but "
+                         "it also shrinks the budget, and this flag is how the "
+                         "two explanations are told apart")
+    ap.add_argument("--pia", action="store_true",
+                    help="partition-invariant assignment: adjacent same-class "
+                         "boxes are clustered, candidate selection and the "
+                         "alignment metric run on the cluster hull, and each "
+                         "positive anchor regresses whichever real box it fits "
+                         "best.  Training only -- inference and evaluation are "
+                         "untouched.  A no-op for classes whose boxes never "
+                         "cluster (scratches, patches)")
+    ap.add_argument("--pia-gap", type=float, default=0.10,
+                    help="two boxes join a cluster when the gap between them is "
+                         "at most this fraction of the smaller box's size")
+    ap.add_argument("--pia-slack", type=float, default=2.0,
+                    help="a box falls back to itself when its cluster hull "
+                         "would exceed this multiple of the area the cluster's "
+                         "boxes actually cover; keeps a chain of merges from "
+                         "licensing a hull that is mostly background")
+    ap.add_argument("--pia-classes", default="",
+                    help="comma-separated class indices PIA applies to, e.g. "
+                         "'0,4' for crazing and rolled-in_scale.  Empty means "
+                         "every class, which is MEASURED HARMFUL on NEU-DET: "
+                         "a third of inclusion and patches boxes merge under a "
+                         "proximity rule and their hulls double in area, "
+                         "costing -0.053 and -0.060 AP50.  Pick the classes "
+                         "from the AP@0.10 - AP@0.50 gap on the VALIDATION "
+                         "split, never on test")
+    ap.add_argument("--pia-cov-w", type=float, default=0.5,
+                    help="weight of the region-level Dice term, scaled per "
+                         "class by the measured clustering rate; 0 disables it "
+                         "and leaves only the assignment change")
+    ap.add_argument("--stat-mode", default="energy",
+                    choices=["energy", "diag", "full"],
+                    help="local statistics of the band map: energy = the "
+                         "current first-order descriptor; diag = per-band "
+                         "local variance (still marginal); full = the local "
+                         "cross-band covariance.  diag vs full is the "
+                         "Portilla-Simoncelli test")
+    ap.add_argument("--stat-win", type=int, default=3,
+                    help="window, in band-map cells, the local statistics are "
+                         "pooled over (patch 16 -> 3 cells = 48 px)")
+    ap.add_argument("--stat-proj", type=int, default=32,
+                    help="width the statistics are projected to; identical for "
+                         "diag and full so the two differ only in the "
+                         "statistic, not in the capacity downstream")
+    ap.add_argument("--no-stat-corr", dest="stat_corr", action="store_false",
+                    default=True,
+                    help="keep the raw covariance instead of dividing it into "
+                         "a correlation.  REQUIRED for the nested diag-vs-full "
+                         "ablation: under correlation normalisation every "
+                         "diagonal entry is exactly 1, so the diagonal-only "
+                         "variant would be a constant rather than a "
+                         "first-order descriptor")
     ap.add_argument("--mps-bond", type=int, default=0,
                     help="tensor-network (MPS) mixing over the radial "
                          "band axis; 0 disables it, 16 is the default bond")
@@ -419,15 +531,89 @@ def get_parser():
                     help="conv adds a depthwise 3x3 inside the adapter, which "
                          "the texture-defined defect classes need")
     ap.add_argument("--adapter-kernel", type=int, default=3)
+    # v3 (--backbone hierax); both start as exact identities
+    ap.add_argument("--no-xadapter", dest="xadapter", action="store_false",
+                    default=True,
+                    help="ablate the context conditioning: adapters go back to "
+                         "seeing only their own stage, and the preview pass is "
+                         "skipped")
+    ap.add_argument("--no-domcal", dest="domcal", action="store_false",
+                    default=True,
+                    help="ablate the domain calibration of the frozen features")
+    ap.add_argument("--dino-variant", default="dinov2_vits14",
+                    help="second frozen prior (--backbone dual); weights come "
+                         "from the torch.hub cache, no network needed")
+    ap.add_argument("--fuse-dim", type=int, default=64,
+                    help="rank of the shared DINOv2 projection; the dense "
+                         "alternative is 0.55M parameters and 0.3M has already "
+                         "been measured to hurt on this data budget")
+    ap.add_argument("--fuse-levels", default="2,3,4,5",
+                    help="pyramid levels the second prior is fused into")
+    ap.add_argument("--ctx-width", type=int, default=64,
+                    help="width of the top-down context pyramid")
     ap.add_argument("--unfreeze-stages", default="",
                     help="fully fine-tune these Hiera stages, e.g. '3,4'")
+    # ---- v4 光度解耦 (--backbone photo) --------------------------------
+    ap.add_argument("--pack", default="ias", choices=["ias", "iii", "off"],
+                    help="送进冻结主干的三通道: ias=(I,A,S) 提出的模型; "
+                         "iii=(I,I,I) 对照组（解耦照常训练但主干输入不变，"
+                         "用来把辅助任务的正则效应与喂入 A/S 分开）; "
+                         "off=不建解耦，等价 stock hiera")
+    ap.add_argument("--photo-width", type=int, default=16,
+                    help="ShadingNet 的通道宽度")
+    ap.add_argument("--log-s-range", type=float, default=1.5,
+                    help="log S 的 tanh 幅度上限")
+    ap.add_argument("--w-smooth", type=float, default=0.05)
+    ap.add_argument("--w-sparse", type=float, default=0.02)
+    ap.add_argument("--w-relight", type=float, default=0.10)
+    ap.add_argument("--w-scale", type=float, default=0.01)
+    ap.add_argument("--relight-cells", type=int, default=4,
+                    help="合成光照场的网格数：越小越低频")
+    ap.add_argument("--relight-strength", type=float, default=0.4)
     ap.add_argument("--sam2-ckpt", default=None, help="official SAM2 .pt checkpoint")
     ap.add_argument("--unfreeze-trunk", action="store_true")
     ap.add_argument("--train-norm", action="store_true",
                     help="also train the trunk LayerNorms")
-    ap.add_argument("--neck", default="panet", choices=["panet", "bifpn", "fpn"])
+    # ---- v4 LAD：范围感知的 neck 后置算子 --------------------------------
+    ap.add_argument("--lad", action="store_true",
+                    help="在 neck 每个输出层级后接 Learned Affinity Diffusion")
+    ap.add_argument("--lad-k", type=int, default=5,
+                    help="邻域窗口边长（去中心后 k*k-1 条边）")
+    ap.add_argument("--lad-dilation", type=int, default=2,
+                    help="邻域空洞率：边数不变而有效范围变大")
+    ap.add_argument("--lad-steps", type=int, default=4,
+                    help="扩散迭代步数（趋向不动点）")
+    ap.add_argument("--no-lad-extent", dest="lad_extent",
+                    action="store_false", default=True,
+                    help="关掉可达质量通道，用于拆解 LAD 的两个成分")
+    ap.add_argument("--neck", default="panet",
+                    choices=["panet", "bifpn", "fpn", "bifpnx"])
     ap.add_argument("--neck-width", type=int, default=192)
     ap.add_argument("--neck-depth", type=int, default=1)
+    # --neck bifpnx: BiFPN with its three ingredients separable.  BiFPN beat
+    # PANet by +0.037 at 126 images; these switches say which part did it.
+    ap.add_argument("--adapter-share", action="store_true",
+                    help="one adapter reused across stages of equal width; "
+                         "asks whether adaptation must be per-stage")
+    ap.add_argument("--neck-repeats-fine", type=int, default=0,
+                    help="extra fusion passes on the fine half of the neck "
+                         "only; 0 = symmetric.  Under a frozen trunk the "
+                         "fine levels carry the least semantics and the "
+                         "thinnest defects")
+    ap.add_argument("--neck-repeats", type=int, default=2,
+                    help="fusion passes; BiFPN's default of 2 is also twice "
+                         "PANet's depth, which is one of the three things that "
+                         "changed at once")
+    ap.add_argument("--no-neck-weights", dest="neck_weights",
+                    action="store_false", default=True,
+                    help="freeze the fusion weights at a uniform average; the "
+                         "graph and the parameter count elsewhere are unchanged")
+    ap.add_argument("--no-level-skip", dest="level_skip", action="store_false",
+                    default=True,
+                    help="drop the same-level input from the bottom-up nodes")
+    ap.add_argument("--p2-node", action="store_true",
+                    help="give stride 4 its own node in the fusion graph "
+                         "instead of folding it into P3 once and discarding it")
     ap.add_argument("--iou-type", default="ciou", choices=["ciou", "siou", "iou"])
     # Off by default: with TAL the classification target is already IoU-weighted,
     # so scoring with cls*obj discounts the confidence twice.  The penalty falls
@@ -504,6 +690,34 @@ def get_parser():
                          "(deleted by default; it is only for --resume)")
     ap.add_argument("--resume", action="store_true",
                     help="continue from runs/<name>/ckpt.pt if it exists")
+    ap.add_argument("--distill", default="off",
+                    choices=["off", "pred", "rel", "both"],
+                    help="model_v5：pred=蒸预测（事前预言 ≈0，B 臂的对照）；"
+                         "rel=蒸成对相似度结构；off 与对照逐位相同")
+    ap.add_argument("--distill-pool", default="complement",
+                    choices=["complement", "train"],
+                    help="complement=标注子集的补集（低标注区，零额外标注）；"
+                         "train=整个训练集（满数据，退化成经典 KD）")
+    ap.add_argument("--distill-teacher", default=None,
+                    help="教师 best.pt。必须与 --seed 配对，否则它见过无标注池的标签")
+    ap.add_argument("--distill-pred-w", type=float, default=None,
+                    help="手动指定 A 臂权重。默认 None = 自动定权，只在消融时显式给")
+    ap.add_argument("--distill-rel-w", type=float, default=None,
+                    help="手动指定 B 臂权重。默认 None = 自动定权")
+    ap.add_argument("--distill-alpha", type=float, default=0.5,
+                    help="蒸馏项恒占有监督项的这个比例；两臂按构造等权，不看 val")
+    ap.add_argument("--distill-calib", type=int, default=20,
+                    help="前多少步只统计量级、不回传蒸馏项")
+    ap.add_argument("--distill-conf", type=float, default=0.25,
+                    help="教师伪标注的置信度阈值（A 臂）")
+    ap.add_argument("--distill-points", type=int, default=256,
+                    help="每层取多少空间位置算 Gram（B 臂）")
+    ap.add_argument("--train-frac", type=float, default=1.0,
+                    help="class-stratified fraction of the TRAINING split, "
+                         "seeded by --seed so the subset varies with the seed. "
+                         "The validation split is never subsampled.  Do not use "
+                         "--limit for this: it slices the sorted file list, and "
+                         "these filenames begin with the class name")
     ap.add_argument("--limit", type=int, default=0,
                     help="use only the first N images of each split; with "
                          "--val-split train this overfits a tiny subset, which "

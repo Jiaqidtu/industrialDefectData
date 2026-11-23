@@ -1,0 +1,49 @@
+{
+  "gpu": "NVIDIA A100-PCIE-40GB",
+  "imgsz": 640,
+  "protocol": "forward only, no NMS, warmup 5, iters 30",
+  "models": {
+    "teacher": {
+      "params_M": 28.549,
+      "GFLOPs": 85.917,
+      "FPS_b1": 62.05,
+      "FPS_b8": 108.58
+    },
+    "student_ctl": {
+      "params_M": 3.586,
+      "GFLOPs": 15.317,
+      "FPS_b1": 80.39,
+      "FPS_b8": 612.81
+    },
+    "student_kd": {
+      "params_M": 3.586,
+      "GFLOPs": 15.317,
+      "FPS_b1": 80.01,
+      "FPS_b8": 615.2
+    },
+    "yolov8n": {
+      "params_M": 3.012,
+      "GFLOPs": null,
+      "FPS_b1": 124.0,
+      "FPS_b8": 937.33
+    },
+    "yolov8s": {
+      "params_M": 11.138,
+      "GFLOPs": null,
+      "FPS_b1": 121.91,
+      "FPS_b8": 921.05
+    },
+    "rtdetr_l": {
+      "params_M": 32.818,
+      "GFLOPs": null,
+      "FPS_b1": 23.43,
+      "FPS_b8": 152.97
+    },
+    "yolov8s_paper": {
+      "params_M": 11.138,
+      "GFLOPs": null,
+      "FPS_b1": 122.62,
+      "FPS_b8": 920.98
+    }
+  }
+}

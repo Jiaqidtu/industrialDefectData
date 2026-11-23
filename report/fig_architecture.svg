@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 664" width="1200" height="664"
+     font-family="Helvetica, Arial, sans-serif">
+  <desc>Frozen SAM2 Hiera teacher (BiFPN w96, 28.55 M, 1.70 M trainable) supervises a 3.59 M
+  CSPDarknet student (BiFPN w128) through two distillation paths: pseudo-labels from the
+  detection head and a channel-independent cosine Gram matrix from the neck.</desc>
+  <defs>
+    <marker id="ahF" viewBox="0 0 8 6" refX="7.2" refY="3" markerWidth="7" markerHeight="5.2" orient="auto-start-reverse">
+      <path d="M0,0 L8,3 L0,6 Z" fill="#5f6f7c"/>
+    </marker>
+    <marker id="ahD" viewBox="0 0 8 6" refX="7.2" refY="3" markerWidth="7" markerHeight="5.2" orient="auto-start-reverse">
+      <path d="M0,0 L8,3 L0,6 Z" fill="#1c6b5e"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="664" fill="#ffffff"/>
+
+  <text x="24" y="34" font-size="11" font-weight="600" letter-spacing="1.4" fill="#5d6a75">TEACHER · TRAINED AND RUN OFFLINE</text>
+  <text x="24" y="462" font-size="11" font-weight="600" letter-spacing="1.4" fill="#5d6a75">STUDENT · DEPLOYED ON THE LINE</text>
+
+  <!-- data -->
+  <rect x="24" y="296" width="176" height="90" rx="3" fill="#ffffff" stroke="#d3dade" stroke-width="1.2"/>
+  <text x="112" y="320" font-size="12.5" font-weight="500" fill="#101418" text-anchor="middle">Training split</text>
+  <text x="112" y="339" font-size="10.5" font-family="monospace" fill="#5d6a75" text-anchor="middle">1 260 images</text>
+  <line x1="40" y1="350" x2="184" y2="350" stroke="#d3dade" stroke-width="1"/>
+  <text x="112" y="365" font-size="10.5" fill="#5d6a75" text-anchor="middle">labeled subset → L_det</text>
+  <text x="112" y="379" font-size="10.5" fill="#5d6a75" text-anchor="middle">pool → teacher supervision</text>
+
+  <path d="M200 320 H 215 V 152 H 224" fill="none" stroke="#5f6f7c" stroke-width="1.4" marker-end="url(#ahF)"/>
+  <path d="M200 362 H 215 V 500 H 224" fill="none" stroke="#5f6f7c" stroke-width="1.4" marker-end="url(#ahF)"/>
+
+  <!-- teacher trunk -->
+  <rect x="230" y="116" width="350" height="72" rx="3" fill="#e6eff5" stroke="#9bbfd6" stroke-width="1.2"/>
+  <line x1="317.5" y1="116" x2="317.5" y2="188" stroke="#9bbfd6" stroke-width="1"/>
+  <line x1="405"   y1="116" x2="405"   y2="188" stroke="#9bbfd6" stroke-width="1"/>
+  <line x1="492.5" y1="116" x2="492.5" y2="188" stroke="#9bbfd6" stroke-width="1"/>
+  <text x="273" y="148" font-size="12.5" font-weight="500" fill="#101418" text-anchor="middle">Stage 1</text>
+  <text x="361" y="148" font-size="12.5" font-weight="500" fill="#101418" text-anchor="middle">Stage 2</text>
+  <text x="448" y="148" font-size="12.5" font-weight="500" fill="#101418" text-anchor="middle">Stage 3</text>
+  <text x="536" y="148" font-size="12.5" font-weight="500" fill="#101418" text-anchor="middle">Stage 4</text>
+  <text x="277" y="167" font-size="10.5" font-weight="500" fill="#2f6285" text-anchor="middle">frozen</text>
+  <text x="361" y="167" font-size="10.5" font-weight="500" fill="#2f6285" text-anchor="middle">frozen</text>
+  <text x="448" y="167" font-size="10.5" font-weight="500" fill="#2f6285" text-anchor="middle">frozen</text>
+  <text x="536" y="167" font-size="10.5" font-weight="500" fill="#2f6285" text-anchor="middle">frozen</text>
+
+  <rect x="226" y="116" width="8" height="72" fill="#a94e1c"/>
+  <rect x="313.5" y="116" width="8" height="72" fill="#a94e1c"/>
+  <rect x="401"   y="116" width="8" height="72" fill="#a94e1c"/>
+  <rect x="488.5" y="116" width="8" height="72" fill="#a94e1c"/>
+
+  <text x="230" y="106" font-size="10.5" font-family="monospace" fill="#2f6285">frozen weights loaded from the official SAM2.1 checkpoint (154 tensors) · eval · 26.85 M · no grad</text>
+  <text x="230" y="205" font-size="10.5" font-weight="500" fill="#a94e1c">adapters A1–A4, inserted at the ENTRY of each stage · LN + 96/96/192/384 → ratio 4 → back · 0.104 M, randomly initialised — the only trainable part inside the trunk</text>
+
+  <path d="M588 152 H 614" fill="none" stroke="#5f6f7c" stroke-width="1.4" marker-end="url(#ahF)"/>
+  <rect x="620" y="116" width="120" height="72" rx="3" fill="#fbece1" stroke="#e0a578" stroke-width="1.2"/>
+  <text x="680" y="147" font-size="12.5" font-weight="500" fill="#101418" text-anchor="middle">BiFPN</text>
+  <text x="680" y="165" font-size="10.5" font-family="monospace" fill="#5d6a75" text-anchor="middle">w96 · 1.12 M</text>
+
+  <path d="M740 152 H 774" fill="none" stroke="#5f6f7c" stroke-width="1.4" marker-end="url(#ahF)"/>
+  <text x="757" y="140" font-size="10.5" fill="#5d6a75" text-anchor="middle">P3P4P5</text>
+
+  <rect x="780" y="116" width="160" height="72" rx="3" fill="#fbece1" stroke="#e0a578" stroke-width="1.2"/>
+  <line x1="860" y1="116" x2="860" y2="188" stroke="#e0a578" stroke-width="1"/>
+  <text x="820" y="147" font-size="12.5" font-weight="500" fill="#101418" text-anchor="middle">cls</text>
+  <text x="900" y="147" font-size="12.5" font-weight="500" fill="#101418" text-anchor="middle">reg-DFL</text>
+  <text x="820" y="165" font-size="10.5" font-family="monospace" fill="#5d6a75" text-anchor="middle">6 cls</text>
+  <text x="900" y="165" font-size="10.5" font-family="monospace" fill="#5d6a75" text-anchor="middle">r=16</text>
+  <text x="780" y="106" font-size="10.5" font-family="monospace" fill="#5d6a75">decoupled head · 0.478 M</text>
+
+  <rect x="980" y="116" width="196" height="72" rx="3" fill="#ffffff" stroke="#d3dade" stroke-width="1.2"/>
+  <text x="996" y="138" font-size="11.5" font-family="monospace" fill="#101418">28.55 M  total</text>
+  <text x="996" y="155" font-size="11.5" font-family="monospace" fill="#101418"> 1.70 M  trainable</text>
+  <text x="996" y="172" font-size="10.5" fill="#5d6a75">85.9 GFLOPs · 71.8 FPS</text>
+  <text x="996" y="185" font-size="10.5" font-weight="500" fill="#2f6285">never deployed</text>
+
+  <!-- distillation band -->
+  <rect x="24" y="252" width="1152" height="180" rx="4" fill="none" stroke="#d3dade" stroke-width="1" stroke-dasharray="3 4"/>
+
+  <rect x="410" y="296" width="300" height="90" rx="3" fill="#e2efec" stroke="#8bc2b6" stroke-width="1.2"/>
+  <text x="560" y="320" font-size="12" font-weight="600" fill="#1c6b5e" text-anchor="middle">Arm B · relational</text>
+  <text x="560" y="340" font-size="10.5" fill="#101418" text-anchor="middle">256 positions / level → L2 → cosine Gram</text>
+  <text x="560" y="359" font-size="11.5" font-family="monospace" fill="#101418" text-anchor="middle">M × M,  independent of C</text>
+  <text x="560" y="377" font-size="10.5" fill="#101418" text-anchor="middle">smooth-L1 ( G_student , G_teacher )</text>
+
+  <path d="M680 192 V 250 H 560 V 292" fill="none" stroke="#1c6b5e" stroke-width="1.4" stroke-dasharray="5 3.5" marker-end="url(#ahD)"/>
+  <path d="M680 496 V 438 H 560 V 390" fill="none" stroke="#1c6b5e" stroke-width="1.4" stroke-dasharray="5 3.5" marker-end="url(#ahD)" marker-start="url(#ahD)"/>
+  <text x="596" y="243" font-size="10.5" fill="#5d6a75" text-anchor="end">neck feats · C = 96</text>
+  <text x="596" y="449" font-size="10.5" fill="#5d6a75" text-anchor="end">neck feats · C = 128</text>
+  <text x="596" y="462" font-size="10.5" fill="#1c6b5e" text-anchor="end">gradient returns</text>
+
+  <rect x="760" y="296" width="320" height="90" rx="3" fill="#e2efec" stroke="#8bc2b6" stroke-width="1.2"/>
+  <text x="920" y="320" font-size="12" font-weight="600" fill="#1c6b5e" text-anchor="middle">Arm A · prediction</text>
+  <text x="920" y="340" font-size="10.5" fill="#101418" text-anchor="middle">NMS (conf 0.25) → pseudo-labels</text>
+  <text x="920" y="359" font-size="11.5" font-family="monospace" fill="#101418" text-anchor="middle">on the distillation pool</text>
+  <text x="920" y="377" font-size="10.5" fill="#101418" text-anchor="middle">same CIoU + DFL + BCE objective</text>
+
+  <path d="M860 192 V 250 H 920 V 292" fill="none" stroke="#1c6b5e" stroke-width="1.4" marker-end="url(#ahD)"/>
+  <path d="M860 496 V 438 H 920 V 390" fill="none" stroke="#1c6b5e" stroke-width="1.4" marker-end="url(#ahD)" marker-start="url(#ahD)"/>
+  <text x="884" y="243" font-size="10.5" fill="#5d6a75">detections</text>
+  <text x="884" y="449" font-size="10.5" fill="#5d6a75">predictions</text>
+  <text x="884" y="462" font-size="10.5" fill="#1c6b5e">gradient returns</text>
+
+  <text x="32" y="272" font-size="10.5" fill="#5d6a75">one-way into the losses from above: the teacher is eval &amp; requires_grad = False, so no gradient reaches it</text>
+  <text x="32" y="412" font-size="10.5" fill="#1c6b5e">double-headed below: features and predictions go up, gradients come back down — the student is the only thing these two losses update</text>
+
+  <!-- student -->
+  <rect x="230" y="464" width="350" height="72" rx="3" fill="#fbece1" stroke="#e0a578" stroke-width="1.2"/>
+  <text x="405" y="495" font-size="12.5" font-weight="500" fill="#101418" text-anchor="middle">CSPDarknet</text>
+  <text x="405" y="513" font-size="10.5" font-family="monospace" fill="#5d6a75" text-anchor="middle">width 0.25 · depth 0.34 · 1.108 M</text>
+
+  <path d="M580 500 H 614" fill="none" stroke="#5f6f7c" stroke-width="1.4" marker-end="url(#ahF)"/>
+  <rect x="620" y="464" width="120" height="72" rx="3" fill="#fbece1" stroke="#e0a578" stroke-width="1.2"/>
+  <text x="680" y="495" font-size="12.5" font-weight="500" fill="#101418" text-anchor="middle">BiFPN</text>
+  <text x="680" y="513" font-size="10.5" font-family="monospace" fill="#5d6a75" text-anchor="middle">w128 · 1.80 M</text>
+
+  <path d="M740 500 H 774" fill="none" stroke="#5f6f7c" stroke-width="1.4" marker-end="url(#ahF)"/>
+  <rect x="780" y="464" width="160" height="72" rx="3" fill="#fbece1" stroke="#e0a578" stroke-width="1.2"/>
+  <line x1="860" y1="464" x2="860" y2="536" stroke="#e0a578" stroke-width="1"/>
+  <text x="820" y="495" font-size="12.5" font-weight="500" fill="#101418" text-anchor="middle">cls</text>
+  <text x="900" y="495" font-size="12.5" font-weight="500" fill="#101418" text-anchor="middle">reg-DFL</text>
+  <text x="820" y="513" font-size="10.5" font-family="monospace" fill="#5d6a75" text-anchor="middle">6 cls</text>
+  <text x="900" y="513" font-size="10.5" font-family="monospace" fill="#5d6a75" text-anchor="middle">r=16</text>
+  <text x="780" y="454" font-size="10.5" font-family="monospace" fill="#5d6a75">decoupled head · 0.679 M — same topology as teacher</text>
+
+  <path d="M940 500 H 972" fill="none" stroke="#5f6f7c" stroke-width="1.4" marker-end="url(#ahF)"/>
+  <rect x="980" y="464" width="196" height="72" rx="3" fill="#ffffff" stroke="#d3dade" stroke-width="1.2"/>
+  <text x="996" y="486" font-size="11.5" font-family="monospace" fill="#101418"> 3.59 M  total</text>
+  <text x="996" y="503" font-size="10.5" fill="#5d6a75">15.3 GFLOPs · 106.0 FPS</text>
+  <text x="996" y="520" font-size="10.5" fill="#5d6a75">8× fewer params, 5.6× fewer FLOPs</text>
+  <text x="996" y="533" font-size="10.5" font-weight="500" fill="#a94e1c">this ships</text>
+
+  <!-- objective -->
+  <line x1="24" y1="570" x2="1176" y2="570" stroke="#d3dade" stroke-width="1"/>
+  <text x="24" y="594" font-size="11.5" font-family="monospace" fill="#101418">L  =  L_det(labeled subset)  +  w_A · L_A  +  w_B · L_B</text>
+  <text x="24" y="613" font-size="11.5" font-family="monospace" fill="#101418">w  =  a · mean(L_sup) / mean(L_distill),   a = 0.5,  measured over the first 20 steps, then locked   →   w_A ~ 0.49,  w_B ~ 290</text>
+  <text x="24" y="632" font-size="10.5" fill="#5d6a75">During those 20 steps the distillation terms are measured but not back-propagated, so training is bit-identical to the no-distillation control.</text>
+  <text x="24" y="650" font-size="10.5" fill="#5d6a75">Distillation pool = complement of the labeled subset (low-label regime, zero extra annotation) or the whole training split (full data, classic KD).</text>
+</svg>

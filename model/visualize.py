@@ -7,8 +7,8 @@ Two modes:
                  mosaic included -- the fastest way to catch a broken label
                  transform, which no loss curve will ever tell you about
 
-    python3 -m model.visualize --aug --out runs/viz_aug
-    python3 -m model.visualize --weights runs/f_cnn_baseline/best.pt --out runs/viz
+    python3 -m model.visualize --aug --out visual/aug
+    python3 -m model.visualize --weights runs/f_cnn_baseline/best.pt --out visual/pred
 """
 
 import argparse
@@ -55,7 +55,7 @@ def main(argv=None):
     ap.add_argument("--conf", type=float, default=0.25)
     ap.add_argument("--aug", action="store_true",
                     help="dump augmented training samples (mosaic included)")
-    ap.add_argument("--out", default="runs/viz")
+    ap.add_argument("--out", default="visual/pred")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args(argv)
 
@@ -101,8 +101,31 @@ def main(argv=None):
 
         base = os.path.splitext(os.path.basename(path))[0]
         im.save(os.path.join(args.out, f"{k:02d}_{base}.png"))
+    # 图上看不出是哪个权重跑的，看图的人几天后也想不起来 -- 每次都把来源写在
+    # 输出目录里，否则 visual/pred/ 很快就是一堆无主的框。
+    import hashlib
+    import json
+    import time
+    meta = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "weights": args.weights,
+            "data": args.data, "split": split, "imgsz": args.imgsz,
+            "conf": args.conf, "aug": args.aug, "filter": args.filter,
+            "n": len(idxs), "classes": list(names),
+            "images": [os.path.basename(ds.img_files[int(i)]) for i in idxs]}
+    if args.weights and os.path.exists(args.weights):
+        h = hashlib.sha1()
+        with open(args.weights, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        meta["weights_sha1"] = h.hexdigest()[:12]
+        meta["weights_mtime"] = time.strftime(
+            "%Y-%m-%d %H:%M:%S", time.localtime(os.path.getmtime(args.weights)))
+    with open(os.path.join(args.out, "_run.json"), "w") as fh:
+        json.dump(meta, fh, indent=2, ensure_ascii=False)
+
     print(f"[viz] {len(idxs)} 张图写到 {args.out}/  "
           f"(绿=真值{'，红=预测' if model else ''})")
+    print(f"      来源记在 {args.out}/_run.json：weights={args.weights} "
+          f"data={args.data} split={split} conf={args.conf}")
     if args.aug:
         print("     重点看：mosaic 拼接后框有没有对准缺陷、有没有错位或越界")
 

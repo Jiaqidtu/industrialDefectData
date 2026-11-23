@@ -1,0 +1,5 @@
+We have to have a SCI Q1 paper, so must finish task I ask you
+1. Must be creative when I ask you to design the neural network!
+2. Don't copy other methods!
+3. Don't create network that already used in papers, you can edit the archetecture of these network,but don't just use them without changing.
+4. When designing neural networks, exercise creativity by focusing on architectural innovations grounded in theory or proven practical efficacy, rather than simply applying existing models. At their core, neural networks are built upon tensor operations and computational graphs. You can innovate by altering the model's topological connectivity, introducing novel data dependency mechanisms (an example, but you cannot copy!:such as the dynamic $Q, K, V$ projections found in Transformers), or redesigning fundamental algebraic operations and basis transformations (e.g., linear recurrence, low-rank decomposition, or sparse attention in state-space models).

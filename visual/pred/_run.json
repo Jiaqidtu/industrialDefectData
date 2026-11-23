@@ -1,0 +1,35 @@
+{
+  "time": "2026-09-13 16:05:07",
+  "weights": "runs/f_kd_s0/best.pt",
+  "data": "neu-det-3way",
+  "split": "test",
+  "imgsz": 640,
+  "conf": 0.2,
+  "aug": false,
+  "filter": null,
+  "n": 12,
+  "classes": [
+    "crazing",
+    "inclusion",
+    "patches",
+    "pitted_surface",
+    "rolled-in_scale",
+    "scratches"
+  ],
+  "images": [
+    "crazing_1.jpg",
+    "crazing_249.jpg",
+    "inclusion_115.jpg",
+    "inclusion_244.jpg",
+    "patches_135.jpg",
+    "patches_45.jpg",
+    "pitted_surface_177.jpg",
+    "pitted_surface_61.jpg",
+    "rolled-in_scale_174.jpg",
+    "rolled-in_scale_71.jpg",
+    "scratches_182.jpg",
+    "scratches_93.jpg"
+  ],
+  "weights_sha1": "8b4b28fcccac",
+  "weights_mtime": "2026-09-12 21:08:59"
+}

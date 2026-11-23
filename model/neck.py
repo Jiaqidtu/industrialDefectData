@@ -128,10 +128,27 @@ class BiFPNNeck(_NeckBase):
 NECKS = {"panet": PANetNeck, "bifpn": BiFPNNeck, "fpn": FPNNeck}
 
 
+# v3 variants live in model_v3 and are imported lazily, so model/ keeps no
+# dependency on it: the four published necks stay exactly as they were.
+_V3 = {"bifpnx"}
+_BIFPN_ONLY = {"repeats"}
+_V3_ONLY = {"learn_weights", "level_skip", "p2_node", "fine_repeats"}
+
+
 def build_neck(name: str, in_channels: Sequence[int], **kwargs) -> nn.Module:
+    if name in _V3:
+        from model_v3.neckx import BiFPNX
+        return BiFPNX(in_channels, **kwargs)
     if name not in NECKS:
-        raise ValueError(f"unknown neck {name!r}; choose from {sorted(NECKS)}")
-    cls = NECKS[name]
+        raise ValueError(f"unknown neck {name!r}; "
+                         f"choose from {sorted(set(NECKS) | _V3)}")
+    for k in _V3_ONLY:
+        kwargs.pop(k, None)
     if name != "bifpn":
-        kwargs.pop("repeats", None)
-    return cls(in_channels, **kwargs)
+        for k in _BIFPN_ONLY:
+            kwargs.pop(k, None)
+    return cls_of(name)(in_channels, **kwargs)
+
+
+def cls_of(name: str):
+    return NECKS[name]

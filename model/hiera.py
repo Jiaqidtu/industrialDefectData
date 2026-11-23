@@ -226,6 +226,7 @@ class HieraAdapterBackbone(nn.Module):
         adapter_scale: float = 1.0,
         adapter_type: str = "mlp",
         adapter_kernel: int = 3,
+        adapter_share: bool = False,
         freeze_trunk: bool = True,
         train_norm: bool = False,
         unfreeze_stages: Sequence[int] = (),
@@ -303,13 +304,23 @@ class HieraAdapterBackbone(nn.Module):
         self.adapter_stages = tuple(sorted(set(int(s) for s in adapter_stages)))
         if any(s < 1 or s > 4 for s in self.adapter_stages):
             raise ValueError(f"adapter_stages must be within 1..4, got {adapter_stages}")
+        # adapter_share reuses ONE adapter across every stage that has the same
+        # token dimension.  Capacity has been measured not to be the binding
+        # constraint here (mlp->conv flat, ratio 4->2 flat, +0.3M harmful), so
+        # the question this asks is whether adaptation needs to be per-stage at
+        # all, or whether having any adaptation is what matters.
+        self.adapter_share = adapter_share
         self.adapters = nn.ModuleDict()
+        shared = {}
         for s in self.adapter_stages:
             in_dim = self.blocks[self.stage_starts[s - 1]].dim
-            self.adapters[str(s)] = Adapter(in_dim, ratio=adapter_ratio,
-                                            scale=adapter_scale,
-                                            adapter_type=adapter_type,
-                                            kernel_size=adapter_kernel)
+            if adapter_share and in_dim in shared:
+                self.adapters[str(s)] = shared[in_dim]
+                continue
+            a = Adapter(in_dim, ratio=adapter_ratio, scale=adapter_scale,
+                        adapter_type=adapter_type, kernel_size=adapter_kernel)
+            self.adapters[str(s)] = a
+            shared[in_dim] = a
 
         self.freeze_trunk_flag = freeze_trunk
         self.train_norm = train_norm

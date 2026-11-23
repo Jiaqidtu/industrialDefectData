@@ -57,6 +57,37 @@ def letterbox(im: Image.Image, size: int = 640, color: int = 114
     return canvas, r, (left, top)
 
 
+def _stratified_subset(files, lbl_dir, frac, seed):
+    """A seeded, class-balanced fraction of the file list.
+
+    `limit` cannot be used for this: it slices the SORTED list, and these
+    filenames start with the class name, so a limit of 144 on NEU-DET returns
+    144 crazing images and nothing else.  Sampling is stratified by each
+    image's majority class, and the seed is deliberately tied to the run's
+    seed so that "which images you happened to get" is part of the variance a
+    data-efficiency curve reports, not a constant hidden in the protocol.
+    """
+    import random
+    by_cls = {}
+    for f in files:
+        lp = os.path.join(lbl_dir, os.path.splitext(os.path.basename(f))[0] + ".txt")
+        c = -1
+        try:
+            rows = [int(float(l.split()[0])) for l in open(lp) if l.strip()]
+            if rows:
+                c = max(set(rows), key=rows.count)
+        except OSError:
+            pass
+        by_cls.setdefault(c, []).append(f)
+    rng = random.Random(seed)
+    keep = []
+    for c in sorted(by_cls):
+        g = sorted(by_cls[c])
+        k = max(1, int(round(len(g) * frac)))
+        keep.extend(rng.sample(g, k))
+    return sorted(keep)
+
+
 class NEUDetDataset(Dataset):
     """Returns ``(image CHW float tensor, labels (n,5) [cls, cx, cy, w, h])``.
 
@@ -71,7 +102,8 @@ class NEUDetDataset(Dataset):
                  affine_translate: float = 0.1, cache_labels: bool = True,
                  normalize: bool = True, limit: int = 0, mosaic: float = 0.0,
                  scale: float = 0.0, translate: float = 0.0,
-                 min_box_visibility: float = 0.1):
+                 min_box_visibility: float = 0.1, frac: float = 1.0,
+                 frac_seed: int = 0):
         self.root = root
         self.split = split
         self.imgsz = imgsz
@@ -104,6 +136,9 @@ class NEUDetDataset(Dataset):
             raise FileNotFoundError(f"no images found in {img_dir}")
         if limit:                      # tiny fixed subset, for overfitting tests
             self.img_files = self.img_files[:limit]
+        if 0.0 < frac < 1.0:
+            self.img_files = _stratified_subset(self.img_files, lbl_dir, frac,
+                                                frac_seed)
         self.lbl_files = [
             os.path.join(lbl_dir, os.path.splitext(os.path.basename(f))[0] + ".txt")
             for f in self.img_files
@@ -327,7 +362,7 @@ def build_dataloader(root: str, split: str, imgsz: int = 640, batch_size: int = 
     if not augment:            # validation never uses mosaic / scale jitter
         for k in ("mosaic", "scale", "translate", "hflip", "vflip", "rot90",
                   "brightness", "affine_scale", "affine_translate",
-                  "min_box_visibility"):
+                  "min_box_visibility", "frac", "frac_seed"):
             ds_kwargs.pop(k, None)
     ds = NEUDetDataset(root, split, imgsz=imgsz, augment=augment,
                        classes=classes, **ds_kwargs)

@@ -55,7 +55,10 @@ DEFAULT_CFG: Dict = {
     "loss": {"box_w": 7.5, "cls_w": 0.5, "dfl_w": 1.5, "obj_w": 1.0,
              "topk": 10, "iou_type": "ciou",
              "size_aware_assign": False,   # measured: -0.10 mAP on NEU-DET
-             "size_tol": 1.5},
+             "size_tol": 1.5,
+             # PIA: off by default, training-only when on
+             "pia": False, "pia_gap": 0.10, "pia_slack": 2.0,
+             "pia_cov_w": 0.5, "pia_classes": None},
 }
 
 
@@ -98,14 +101,22 @@ class YOLOSAM2(nn.Module):
                        ("patch", "n_radial", "n_orient", "freq_width",
                         "aux_cls_weight", "aux_seg_weight", "gate_mode",
                         "use_fft", "hann", "phase", "band_routing",
-                        "log_radial", "fusion", "mps_bond",
+                        "log_radial", "fusion", "mps_bond", "stat_mode",
+                        "stat_win", "stat_proj", "stat_corr",
                         "imgsz") if k in bb}
         # Anything still in `bb` at this point would be dropped on the floor
         # for the cnn/freqdual trunks, which do not take **bb.  That is how a
         # whole --mps-bond experiment ran three seeds without ever building
         # the module: the flag reached the config, the config reached here,
         # and nothing downstream ever asked for it.  Fail loudly instead.
-        _HIERA_ONLY = {"variant", "freeze_trunk", "train_norm", "adapter_type",
+        _HIERA_ONLY = {"pack", "photo_width", "log_s_range", "w_smooth",
+                       "w_sparse", "w_relight", "w_scale", "relight_cells",
+                       "relight_strength",
+                       "variant", "freeze_trunk", "train_norm", "adapter_type",
+                       "adapter_share",
+                       "xadapter", "domcal", "ctx_width",
+                       "dino_variant", "dino_size", "fuse_dim",
+                       "fuse_levels",
                        "adapter_stages", "adapter_ratio", "adapter_scale",
                        "adapter_kernel", "unfreeze_stages"}
         unused = sorted(set(bb) - _HIERA_ONLY)
@@ -137,6 +148,31 @@ class YOLOSAM2(nn.Module):
                 # the freq-vs-cnn ablation comparable under pretraining.
                 if coco:
                     self.backbone.spatial.load_coco_checkpoint(coco)
+        elif bb_type == "dual":
+            # v3: frozen Hiera + frozen DINOv2, fused with a low-rank
+            # zero-initialised projection.  Two priors, ~0.12M new parameters.
+            raise SystemExit(
+                "--backbone dual 已归档：预注册判据下判定为负，代码在 .claude/归档代码/model_v3_废弃/。\n"
+                "重建之前请先读 .claude/已归档的尝试.md。")
+        elif bb_type == "hierax":
+            # v3: same frozen trunk, context-conditioned adapters + domain
+            # calibration.  Both default off at the module level so that
+            # --backbone hierax --no-xadapter --no-domcal is the stock model.
+            raise SystemExit(
+                "--backbone hierax 已归档：预注册判据下判定为负，代码在 .claude/归档代码/model_v3_废弃/。\n"
+                "重建之前请先读 .claude/已归档的尝试.md。")
+        elif bb_type == "photo":
+            # v4: 光度解耦前端 + 同一个冻结 Hiera 主干。见 model_v4/README.md
+            from model_v4.photometric import PhotoBackbone
+            photo_kwargs = {k: bb.pop(k) for k in
+                            ("pack", "photo_width", "log_s_range",
+                             "w_smooth", "w_sparse", "w_relight", "w_scale",
+                             "relight_cells", "relight_strength") if k in bb}
+            self.backbone = PhotoBackbone(**photo_kwargs, **bb)
+            if ckpt:
+                if not os.path.exists(ckpt):
+                    raise FileNotFoundError(f"SAM2 checkpoint not found: {ckpt}")
+                self.backbone.load_sam2_checkpoint(ckpt)
         elif bb_type == "hiera":
             self.backbone = HieraAdapterBackbone(**bb)
             if ckpt:
@@ -145,10 +181,24 @@ class YOLOSAM2(nn.Module):
                 self.backbone.load_sam2_checkpoint(ckpt)
         else:
             raise ValueError(f"unknown backbone type {bb_type!r}; use "
-                             f"hiera, cnn, freqdual, freqhiera or ultra")
+                             f"hiera, photo, hierax, dual, cnn, freqdual, "
+                             f"freqhiera or ultra")
 
+        # LAD 的开关不属于任何一个 neck 的构造参数，先摘出来再建 neck，
+        # 否则 build_neck 会把未知 kwargs 传给 BiFPNNeck 而炸掉
+        nk = {k: v for k, v in cfg["neck"].items() if k != "name"}
+        lad = {k: nk.pop(k) for k in ("lad", "lad_k", "lad_dilation",
+                                      "lad_steps", "lad_extent") if k in nk}
         self.neck = build_neck(cfg["neck"]["name"], self.backbone.out_channels,
-                               **{k: v for k, v in cfg["neck"].items() if k != "name"})
+                               **nk)
+        if lad.pop("lad", False):
+            # v4: 范围感知的 neck 后置算子，见 model_v4/affinity.py
+            from model_v4.affinity import LADWrapper
+            self.neck = LADWrapper(self.neck,
+                                   k=lad.get("lad_k", 5),
+                                   dilation=lad.get("lad_dilation", 2),
+                                   steps=lad.get("lad_steps", 4),
+                                   extent_channel=lad.get("lad_extent", True))
         self.head = DecoupledHead(nc=self.nc, in_channels=self.neck.out_channels,
                                   strides=self.neck.out_strides, imgsz=self.imgsz,
                                   **cfg["head"])

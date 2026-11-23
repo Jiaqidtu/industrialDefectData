@@ -49,7 +49,7 @@ def main(argv=None):
     ap.add_argument("--pred-iou-thresh", type=float, default=0.8)
     ap.add_argument("--stability-thresh", type=float, default=0.95)
     ap.add_argument("--min-area", type=int, default=100)
-    ap.add_argument("--out", default="runs/viz_sam2",
+    ap.add_argument("--out", default="visual/sam2probe",
                     help="one subdirectory per class filter")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args(argv)

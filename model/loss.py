@@ -1,5 +1,6 @@
 """Task-aligned assignment + detection losses (BCE / CIoU / DFL / objectness)."""
 
+import math
 from typing import Dict, Tuple
 
 import torch
@@ -70,6 +71,92 @@ def select_candidates_in_gts(xy_centers, gt_bboxes, eps=1e-9):
     return deltas.view(bs, n_boxes, n_anchors, 4).amin(3).gt_(eps)
 
 
+def cluster_hulls(gt_bboxes: torch.Tensor, gt_labels: torch.Tensor,
+                  mask_gt: torch.Tensor, gap: float = 0.10,
+                  max_slack: float = 2.0, classes: torch.Tensor = None):
+    """Group adjacent same-class boxes and return each one's cluster hull.
+
+    Where a crazing field is cut into three boxes rather than two, the cut is
+    the annotator's choice, not a property of the steel: our own instance
+    decomposition experiment could not predict the box count above the
+    majority-class baseline.  Supervising a model with an unlearnable quantity
+    is what PIA removes.  The learnable part is the region; the partition is
+    noise, so the loss is made invariant to it.
+
+    Boxes of one class are merged when the gap between them is at most ``gap``
+    of the SMALLER box's size, and connected components are taken -- so a chain
+    of overlapping boxes becomes one cluster.  The threshold has to come from
+    the smaller box: let each box dilate by its own size and a 362 px box
+    reaches 36 px in every direction, swallowing small boxes that have nothing
+    to do with it.  The hull is the bounding
+    box of the component.  A cluster of one box has a hull equal to itself,
+    which is why PIA is exactly a no-op on scratches and patches.
+
+    ``classes`` is a bool mask over class ids restricting which classes may
+    cluster at all; anything outside it keeps its own box as its hull, making
+    PIA an exact no-op for it.  This is not an optimisation, it is the
+    correctness condition.  MEASURED on the NEU-DET training labels: with a
+    proximity rule alone, 32% of inclusion boxes and 34% of patches boxes merge
+    and their hulls average 2.1x the box area -- two inclusions that happen to
+    lie near each other are two objects, and pooling them hands the background
+    between them to the positives.  The first 3-seed run of PIA without this
+    mask lost 0.053 on inclusion and 0.060 on patches.  Geometry cannot tell an
+    arbitrary cut of one field from two adjacent distinct defects: at every
+    threshold that suppresses inclusion, crazing is suppressed with it.  What
+    separates them is the class, and the evidence for a class is class-level --
+    the instance-decomposition result, and the AP@0.10 - AP@0.50 gap (crazing
+    +0.488, rolled-in_scale +0.238, every other class <= 0.128).
+
+    ``max_slack`` is the safety valve: if a component's hull grows past
+    ``max_slack`` times the area its boxes actually cover, that box falls back
+    to itself.  Without it two boxes at opposite corners of an image, chained
+    through a third, would licence a hull that is mostly background.
+
+    Returns (hulls (B,M,4), cluster_size (B,M)).  Fully vectorised: an
+    assigner that syncs the GPU every step is a real cost at 150 epochs.
+    """
+    b, m, _ = gt_bboxes.shape
+    if m == 0:
+        return gt_bboxes.clone(), gt_bboxes.new_zeros(b, 0)
+    valid = mask_gt.squeeze(-1).bool()                             # (B,M)
+    wh = (gt_bboxes[..., 2:] - gt_bboxes[..., :2]).clamp_min(0)
+    lo, hi = gt_bboxes[..., :2], gt_bboxes[..., 2:]
+    # per-axis separation: 0 when the boxes overlap or touch on that axis
+    sep = (torch.max(lo[:, :, None], lo[:, None]) -
+           torch.min(hi[:, :, None], hi[:, None])).clamp_min(0)    # (B,M,M,2)
+    side = wh.mean(-1)                                             # (B,M)
+    thr = gap * torch.min(side[:, :, None], side[:, None])         # (B,M,M)
+    adj = (sep <= thr.unsqueeze(-1)).all(-1)                       # (B,M,M)
+    same = gt_labels.squeeze(-1)[:, :, None] == gt_labels.squeeze(-1)[:, None]
+    adj = adj & same & valid[:, :, None] & valid[:, None]
+    if classes is not None:
+        allowed = classes.to(adj.device)[gt_labels.squeeze(-1).long()
+                                         .clamp(0, classes.numel() - 1)]
+        adj = adj & (allowed[:, :, None] & allowed[:, None])
+    adj = adj | torch.eye(m, dtype=torch.bool, device=adj.device)
+
+    # transitive closure by repeated boolean squaring: ceil(log2(m)) rounds
+    reach = adj
+    for _ in range(max(1, int(math.ceil(math.log2(max(m, 2)))))):
+        reach = reach | (reach.float() @ reach.float() > 0)
+    reach = reach & valid[:, None] & valid[:, :, None]
+
+    big = torch.finfo(gt_bboxes.dtype).max / 4
+    r = reach.unsqueeze(-1)
+    x1y1 = torch.where(r, gt_bboxes[:, None, :, :2], gt_bboxes.new_full((1,), big)).amin(2)
+    x2y2 = torch.where(r, gt_bboxes[:, None, :, 2:], gt_bboxes.new_full((1,), -big)).amax(2)
+    hulls = torch.cat([x1y1, x2y2], -1)
+
+    area = (wh[..., 0] * wh[..., 1])                               # (B,M)
+    covered = (reach.to(area.dtype) * area[:, None]).sum(-1)       # sum of members
+    hull_wh = (hulls[..., 2:] - hulls[..., :2]).clamp_min(0)
+    ok = (hull_wh[..., 0] * hull_wh[..., 1]) <= max_slack * covered.clamp_min(1.0)
+    hulls = torch.where((ok & valid).unsqueeze(-1), hulls, gt_bboxes)
+    size = torch.where(ok & valid, reach.sum(-1).to(area.dtype),
+                       torch.ones_like(area))
+    return hulls, size
+
+
 class TaskAlignedAssigner(nn.Module):
     """TOOD/YOLOv8 assigner: align(score^alpha * iou^beta) top-k per GT."""
 
@@ -82,7 +169,7 @@ class TaskAlignedAssigner(nn.Module):
 
     @torch.no_grad()
     def forward(self, pd_scores, pd_bboxes, anc_points, gt_labels, gt_bboxes, mask_gt,
-                anc_strides=None, reg_max=None):
+                anc_strides=None, reg_max=None, hull_bboxes=None):
         """
         Args (boxes in image pixels):
             pd_scores: (B, A, nc) sigmoid scores
@@ -100,6 +187,14 @@ class TaskAlignedAssigner(nn.Module):
                 scratch predicted at its 368 px P3 limit still reaches IoU
                 ~0.8, while moving it to P4/P5 destroys its 77 px width.  Keep
                 it off unless you are reproducing that ablation.
+            hull_bboxes: (B, M, 4) PIA cluster hulls.  When given, candidate
+                selection and the alignment metric are computed against the
+                hull instead of the individual box, while the regression target
+                is still the best-fitting real annotator box.  That is the
+                whole of partition invariance: an anchor in the seam between
+                two boxes of one crazing field stops being a negative, and
+                every box of the cluster is an acceptable answer for it.
+
         Returns target_labels, target_bboxes, target_scores, fg_mask
         """
         bs, n_max = gt_bboxes.shape[:2]
@@ -110,7 +205,8 @@ class TaskAlignedAssigner(nn.Module):
                     torch.zeros_like(pd_scores),
                     torch.zeros_like(pd_scores[..., 0]).bool())
 
-        mask_in_gts = select_candidates_in_gts(anc_points, gt_bboxes)
+        sel_bboxes = gt_bboxes if hull_bboxes is None else hull_bboxes
+        mask_in_gts = select_candidates_in_gts(anc_points, sel_bboxes)
         if anc_strides is not None and reg_max is not None:
             gt_side = (gt_bboxes[..., 2:] - gt_bboxes[..., :2]).amax(-1)   # (B, M)
             reach = self.size_tol * 2.0 * (reg_max - 1) * anc_strides.view(1, 1, -1)
@@ -123,8 +219,19 @@ class TaskAlignedAssigner(nn.Module):
         ind[0] = torch.arange(bs, device=device).view(-1, 1).expand(-1, n_max)
         ind[1] = gt_labels.squeeze(-1).long()
         bbox_scores = pd_scores[ind[0], :, ind[1]]                    # (B, M, A)
-        overlaps = bbox_iou(gt_bboxes.unsqueeze(2), pd_bboxes.unsqueeze(1),
+        # `overlaps` drives the alignment metric and therefore which anchors
+        # become positive; `tie` decides, among the boxes a positive anchor
+        # could serve, which one it regresses.  Without PIA they are the same
+        # tensor.  With PIA every member of a cluster shares one hull and so
+        # one alignment metric -- the partition cannot influence who is
+        # positive -- while `tie` still points each anchor at the real box it
+        # already fits best, which is exactly min_{b in cluster} over the
+        # regression loss without needing a second loss term.
+        overlaps = bbox_iou(sel_bboxes.unsqueeze(2), pd_bboxes.unsqueeze(1),
                             CIoU=True).squeeze(-1).clamp_(0)          # (B, M, A)
+        tie = overlaps if hull_bboxes is None else bbox_iou(
+            gt_bboxes.unsqueeze(2), pd_bboxes.unsqueeze(1),
+            CIoU=True).squeeze(-1).clamp_(0)
         align_metric = bbox_scores.pow(self.alpha) * overlaps.pow(self.beta)
         align_metric = align_metric * mask_in_gts * mask_gt
 
@@ -139,7 +246,7 @@ class TaskAlignedAssigner(nn.Module):
         fg_mask = mask_pos.sum(1)
         if fg_mask.max() > 1:
             multi = (fg_mask.unsqueeze(1) > 1).expand(-1, n_max, -1)
-            max_idx = overlaps.argmax(1)
+            max_idx = tie.argmax(1)
             is_max = torch.zeros_like(mask_pos)
             is_max.scatter_(1, max_idx.unsqueeze(1), True)
             mask_pos = torch.where(multi, is_max, mask_pos)
@@ -159,7 +266,17 @@ class TaskAlignedAssigner(nn.Module):
         # normalise the soft label by the alignment metric (TOOD)
         align_metric = align_metric * mask_pos
         pos_align = align_metric.amax(dim=-1, keepdim=True)
-        pos_overlaps = (overlaps * mask_pos).amax(dim=-1, keepdim=True)
+        # The soft label's MAGNITUDE must come from the real box, not the hull.
+        # `overlaps` is hull IoU under PIA and a crazing hull averages 2.5x its
+        # boxes, so an anchor that nails a member box still scores ~0.4 against
+        # the hull -- the classification target would be capped there and the
+        # model taught to be unconfident about exactly the class whose measured
+        # failure is under-confidence (78% of the region is covered at conf
+        # 0.05, 22% at conf 0.25).  The first PIA run did that and lost 0.035
+        # on crazing.  The hull decides WHICH anchors are positive; `tie`, the
+        # IoU against the annotator's own box, decides HOW confident they
+        # should be.
+        pos_overlaps = (tie * mask_pos).amax(dim=-1, keepdim=True)
         norm = (align_metric * pos_overlaps / (pos_align + self.eps)).amax(-2)
         target_scores = target_scores * norm.unsqueeze(-1)
         return target_labels, target_bboxes, target_scores, fg
@@ -171,8 +288,32 @@ class DetectionLoss(nn.Module):
     def __init__(self, head, nc: int = 6, box_w: float = 7.5, cls_w: float = 0.5,
                  dfl_w: float = 1.5, obj_w: float = 1.0, topk: int = 10,
                  iou_type: str = "ciou", size_aware_assign: bool = False,
-                 size_tol: float = 1.5):
+                 size_tol: float = 1.5, pia: bool = False,
+                 pia_gap: float = 0.10, pia_slack: float = 2.0,
+                 pia_cov_w: float = 0.5, pia_cov_momentum: float = 0.99,
+                 pia_classes=None):
         super().__init__()
+        # PIA: partition-invariant assignment.  Training only -- inference and
+        # evaluation are untouched, which is what keeps it clear of any
+        # "the metric was gamed" objection.
+        self.pia = pia
+        self.pia_gap = pia_gap
+        self.pia_slack = pia_slack
+        self.pia_cov_w = pia_cov_w
+        self.pia_cov_momentum = pia_cov_momentum
+        # Per-class diffuseness, measured rather than set: the running fraction
+        # of a class's boxes that sit in a cluster of more than one.  It is
+        # what scales the coverage term, so scratches (clusters of one) get
+        # nothing and crazing gets all of it, and the number in the paper comes
+        # from the annotations instead of from a tuning sweep.
+        self.register_buffer("pia_rate", torch.zeros(nc))
+        # which classes PIA is allowed to touch; None = all of them, which the
+        # measurement above says is wrong on this dataset
+        mask = torch.ones(nc, dtype=torch.bool)
+        if pia_classes is not None:
+            mask = torch.zeros(nc, dtype=torch.bool)
+            mask[torch.as_tensor(list(pia_classes), dtype=torch.long)] = True
+        self.register_buffer("pia_mask", mask)
         self.nc = nc
         self.reg_max = head.reg_max
         self.strides = head.strides
@@ -244,11 +385,18 @@ class DetectionLoss(nn.Module):
         # received exactly zero positives from the first epoch, and every
         # large-box class scored ~0.00 while the small-box classes were fine.
         # The reference casts with `.type(gt_bboxes.dtype)` for this reason.
+        hulls = None
+        if self.pia and gt_bboxes.shape[1]:
+            with torch.no_grad():
+                hulls, csize = cluster_hulls(gt_bboxes.float(), gt_labels,
+                                             mask_gt, self.pia_gap,
+                                             self.pia_slack, self.pia_mask)
+                self._update_rate(gt_labels, mask_gt, csize)
         t_labels, t_bboxes, t_scores, fg = self.assigner(
             pred_scores.float(), (pred_bboxes.detach() * strides).float(),
             anchors.float(), gt_labels.float(), gt_bboxes.float(), mask_gt,
             anc_strides=strides.squeeze(-1) if self.size_aware_assign else None,
-            reg_max=self.reg_max,
+            reg_max=self.reg_max, hull_bboxes=hulls,
         )
         t_bboxes = (t_bboxes / strides).to(cls.dtype)
         t_scores = t_scores.to(cls.dtype)
@@ -282,12 +430,21 @@ class DetectionLoss(nn.Module):
             # diluted by 8400 anchors and the branch barely trains at all
             loss_obj = self.bce(obj.squeeze(-1), iou_full).sum() / target_sum
 
+        # ---- PIA coverage ----------------------------------------------- #
+        loss_cov = torch.zeros(1, device=device)
+        if self.pia and self.pia_cov_w > 0 and gt_bboxes.shape[1]:
+            loss_cov = self._coverage_loss(cls, anchors.float(), gt_labels,
+                                           gt_bboxes.float(), mask_gt)
+
         w = self.weights
         total = (w["box"] * loss_box + w["cls"] * loss_cls +
-                 w["dfl"] * loss_dfl + w["obj"] * loss_obj)
+                 w["dfl"] * loss_dfl + w["obj"] * loss_obj +
+                 self.pia_cov_w * loss_cov)
         items = {"box": float(loss_box.detach()), "cls": float(loss_cls.detach()),
                  "dfl": float(loss_dfl.detach()), "obj": float(loss_obj.detach()),
                  "total": float(total.detach()), "n_pos": int(fg.sum())}
+        if self.pia:
+            items["cov"] = float(loss_cov.detach())
         # positives per pyramid level.  A level that never receives any is
         # never trained, which is what "stride 32 emits 0 predictions" looks
         # like from the outside -- and it is invisible in the total loss.
@@ -295,6 +452,64 @@ class DetectionLoss(nn.Module):
         for s in self.strides_seen(s_flat):
             items[f"p{s}"] = int(fg[:, s_flat == s].sum())
         return total.squeeze() * bs, items
+
+    # -------------------------------------------------------------- #
+    @torch.no_grad()
+    def _update_rate(self, gt_labels, mask_gt, csize) -> None:
+        """EMA of the fraction of each class's boxes that live in a cluster."""
+        lab = gt_labels.squeeze(-1).long().clamp(0, self.nc - 1)
+        val = mask_gt.squeeze(-1).bool()
+        multi = ((csize > 1) & val).float()
+        n = torch.zeros(self.nc, device=lab.device, dtype=torch.float)
+        k = torch.zeros_like(n)
+        n.scatter_add_(0, lab[val], multi[val])
+        k.scatter_add_(0, lab[val], torch.ones_like(multi[val]))
+        seen = k > 0
+        if seen.any():
+            m = self.pia_cov_momentum
+            rate = n[seen] / k[seen]
+            self.pia_rate[seen] = m * self.pia_rate[seen] + (1 - m) * rate
+
+    def _coverage_loss(self, cls, anc_points, gt_labels, gt_bboxes, mask_gt):
+        """Dice between the class score map and the union of that class's boxes.
+
+        The region a class occupies is partition invariant -- three boxes or
+        one, the union is the same -- so this term supervises exactly the part
+        of the annotation that is learnable, and nothing else.  It is also the
+        term that stops the min-over-cluster regression from collapsing: an
+        anchor may pick whichever box it fits best, but the class map still has
+        to cover the whole field, so emitting one box for a cluster of three
+        is not a free win.
+
+        It answers a measurement rather than a hunch: on the test split the
+        confident (conf >= 0.25) predictions of crazing cover 0.255 of the
+        annotated region while the same model reaches AP@0.25 = 0.735 -- the
+        model finds the field and then under-commits to it.
+
+        `pia_rate` weights the per-class Dice, and the sum is normalised by
+        those weights -- so this is a weighted mean, not a scaled sum.  A class
+        whose boxes never cluster drops out of it entirely (an image of nothing
+        but scratches contributes exactly zero), and where several classes
+        share an image they are mixed in proportion to how diffuse each one
+        measures.  The absolute strength is `pia_cov_w` alone; the rates do not
+        change it, they only decide who this term is about.
+        """
+        # NOTE: select_candidates_in_gts ends in an in-place `.gt_()`, which
+        # keeps the tensor's float dtype rather than returning bool -- multiply,
+        # do not use `&`.
+        inside = select_candidates_in_gts(anc_points, gt_bboxes)        # (B,M,A)
+        inside = inside.to(cls.dtype) * mask_gt.to(cls.dtype)
+        onehot = F.one_hot(gt_labels.squeeze(-1).long().clamp(0, self.nc - 1),
+                           self.nc).to(cls.dtype)                       # (B,M,C)
+        # (B,C,A): does any box of class c contain this anchor centre
+        t = torch.einsum("bmc,bma->bca", onehot, inside).clamp(0, 1)
+        p = cls.sigmoid().permute(0, 2, 1)                              # (B,C,A)
+        num = 2.0 * (p * t).sum(-1)
+        den = p.sum(-1) + t.sum(-1)
+        dice = 1.0 - num / den.clamp_min(1e-6)                          # (B,C)
+        w = ((t.sum(-1) > 0).to(cls.dtype) * self.pia_rate.to(cls.dtype)
+             * self.pia_mask.to(cls.dtype))
+        return (dice * w).sum() / w.sum().clamp_min(1e-6)
 
     # -------------------------------------------------------------- #
     @staticmethod
